@@ -6,7 +6,7 @@ on:
     inputs:
       ref: { description: "Branch or commit of ilynthn/MeguLit to test", required: true, default: main }
       samples: { description: "Sample numbers: S01-S04,S09 or all", required: true, default: all }
-      parallel: { description: "Machines at the same time (this account has 20)", required: true, default: "20" }
+      parallel: { description: "Machines at the same time (this organization has 60)", required: true, default: "60" }
       own_text: { description: "Also turn on MeguLit's own text output (off for players)", type: boolean, default: false }
       fonts: { description: "Also add MS Mincho, Meiryo and the other Japanese fonts (nine minutes a machine)", type: boolean, default: false }
       tag: { description: "Filled in by the local tool to find its own run", required: false, default: "" }
