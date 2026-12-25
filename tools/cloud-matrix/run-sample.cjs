@@ -254,7 +254,7 @@ async function dialogs() {
   if (S.dialog === 'none') return; // a window of the game's that only looks like a question
   for (const w of (await desk('wins')).filter(w => inside(w.path) && !w.min && (w.cls === '#32770' || w.client[2] > 120 && w.client[3] > 60 && w.client[3] < 200 && w.client[2] < 640))) {
     const n = asked[w.title] = (asked[w.title] || 0) + 1; if (n > 12) throw new Stop('dialog', w.title); log('dialog', w.title, w.cls); if (n < 4) await shot('dialog', { box: w.rect });
-    await desk('front', w.hwnd); if (n > 1) { await desk('click', w.client[0] + 4, w.client[1] + 4); await sleep(300); } /* it never came to the front, and the key went elsewhere */ if (n % 2 || w.cls === '#32770') await desk('key', VK[S.dialog || 'enter']); else await desk('click', w.client[0] + (w.client[2] >> 1), w.client[1] + Math.round(w.client[3] * .86)); await sleep(800);
+    await desk('front', w.hwnd); if (n > 1) { await desk('click', w.client[0] + 4, w.client[1] + 4); await sleep(300); } /* it never came to the front, and the key went elsewhere */ const to = Object.entries(S.dialogAt || {}).find(([t]) => w.title.includes(t))?.[1]; if (to) await desk('click', Math.round(w.rect[0] + w.rect[2] * to[0]), Math.round(w.rect[1] + w.rect[3] * to[1]), 'left', 70); else if (n % 2 || w.cls === '#32770') await desk('key', VK[S.dialog || 'enter']); else await desk('click', w.client[0] + (w.client[2] >> 1), w.client[1] + Math.round(w.client[3] * .86)); await sleep(800);
   }
 }
 /* A title screen that stands still: hover over the window, what lights up under the pointer is a button (not the top row: MeguLit's own capsule opens there). "Start" is the first
@@ -277,10 +277,12 @@ async function pressButton(g) {
 }
 /* One of the first lines after the story began: is it MeguLit's, with the original hidden? By two pictures, with the reader page and without */
 let begun = 'first';
-async function firstLine(p) {
+async function firstLine(p, again_) {
   const list = (R.firsts ||= {})[begun] ||= []; if (list.length > 11 || list.some(l => l.good)) return; await sleep(900); const q = await probe(); if (q.text.startsWith(p.text)) p = q; const g = await game(), o = await origin(); if (!g) return;
   await desk('grab', 'on'); await readerVisible(false); await sleep(350); await desk('grab', 'bare'); await readerVisible(true); const on = median(await ink('on', p.rects, o)), bare = median(await ink('bare', p.rects, o));
-  const l = { text: p.text.slice(0, 40), on, bare, good: on >= .03 && bare <= on * .4 }; list.push(l); l.shot = await shot(`${begun}-${list.length}-on`, { box: g.client, max: 1280, frame: 'on' }); l.under = await shot(`${begun}-${list.length}-under`, { box: g.client, max: 1280, frame: 'bare' }); log('first lines', begun, l); save();
+  const parts = []; for (const r of p.rects) parts.push(await desk('diff', 'on', 'bare', r[0] + o[0], r[1] + o[1], r[2], r[3])); const part = median(parts);
+  if (!again_ && Math.max(on, bare, part) < .03) { await sleep(2500); const q = await probe(); if (body(q)) return firstLine(q, true); } // the text came before the picture: a scene still fading in
+  const l = { text: p.text.slice(0, 40), on, bare, part, good: on >= .03 && bare <= on * .4 || part >= .03 && bare < .03 /* pale letters: too little contrast for ink */ }; list.push(l); l.shot = await shot(`${begun}-${list.length}-on`, { box: g.client, max: 1280, frame: 'on' }); l.under = await shot(`${begun}-${list.length}-under`, { box: g.client, max: 1280, frame: 'bare' }); log('first lines', begun, l); save();
 }
 /* What was learned has to be there at once the next time: back to the title and into the story again (only where the sample says how), then the game and MeguLit both started anew with the same data */
 async function stopGame() {
@@ -295,11 +297,13 @@ async function again(exe, begin) {
 }
 /* Saves here, goes on two lines and loads: the saved line has to be MeguLit's at once. Where it never came to MeguLit it counts as a line missed, and the ones after it are looked at */
 async function loadAgain(p) {
-  p = await settle('', 2500); const saved = p.text; if (!body(p)) return unjudged('load'); for (const s of S.save || []) await step(s);
+  p = await settle('', 2500); const saved = p.text; if (!body(p)) return unjudged('load'); const look = async name => { const g = await game(); await readerVisible(false); await sleep(350); await desk('grab', name); await readerVisible(true); return g; }; await look('saved'); for (const s of S.save || []) await step(s);
   for (let i = 0; i < 2; i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); } if (p.text === saved || !p.text) return unjudged('load');
-  begun = 'load'; for (const s of S.load) await step(s); const back = async () => { for (const until = Date.now() + 6000; p.text !== saved && Date.now() < until;) { await sleep(400); p = await probe(); } }; await back();
-  if (p.text !== saved) { /* perhaps it asks first */ await shot('load-asks', { max: 1280 }); await dialogs(); await back(); } if (p.text !== saved) { await front(await game()); await desk('key', VK.enter); await back(); }
-  log('load', { saved, now: p.text }); if (p.text === saved) return firstLine(p); await shot('load-unread', { max: 1280 }); ((R.firsts ||= {}).load ||= []).push({ text: saved.slice(0, 40), good: false, unread: true });
+  await look('ahead'); begun = 'load'; for (const s of S.load) await step(s); const there = () => p.text === saved || p.text.length > 3 && (saved.includes(p.text) || p.text.includes(saved)), back = async () => { for (const until = Date.now() + 6000; !there() && Date.now() < until;) { await sleep(400); p = await probe(); } }; await back();
+  /* the game's own picture says whether the saved line is back, whatever MeguLit makes of it */
+  const reached = async () => { const g = await look('back'); if (!g) return false; const a = await desk('diff', 'back', 'saved', ...g.client), b = await desk('diff', 'back', 'ahead', ...g.client); log('load picture', { saved: a, ahead: b }); return a < .06 && a < b * .7; };
+  let got = there() || await reached(); if (!got) { /* perhaps it asks first */ await shot('load-asks', { max: 1280 }); await dialogs(); await back(); got = there() || await reached(); } if (!got) { await front(await game()); await desk('key', VK.enter); await back(); got = there() || await reached(); }
+  log('load', { saved, now: p.text, got }); if (there()) return firstLine(p); await shot(got ? 'load-unread' : 'load-lost', { max: 1280 }); if (!got) return unjudged('load'); ((R.firsts ||= {}).load ||= []).push({ text: saved.slice(0, 40), good: false, unread: true });
   for (let i = 0; i < 4 && !R.firsts.load.some(l => l.good); i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); if (p.text && p.text !== was) await firstLine(p); }
 }
 /* A game that opens on its first line, or was left on one: untouched for ten seconds, that line has to be MeguLit's */
@@ -307,7 +311,9 @@ async function standing() {
   { const g = await game(); if (g && !g.fg) { log('behind another window', g.title); R.behind = true; await front(g); } } await sleep(10000); await dialogs(); const g = await game(); if (!g) return; await shot(begun + '-standing', { box: g.client }); const p = await probe(); log('standing', begun, p.text, p.rects.length); const list = (R.firsts ||= {})[begun] ||= [];
   if (body(p)) await firstLine(p); else list.push({ text: '(the line that stood there)', good: false, unread: true });
 }
+let oldLine = '';
 async function reachText() {
+  if (begun !== 'first') { const g = await game(); if (g) await front(g); } // MeguLit's own window can be in front after a restart
   if (S.standing || begun === 'rejoin') await standing(); if (begun === 'rejoin') { let p = await probe(); for (let i = 0; i < 4 && !R.firsts.rejoin.some(l => l.good); i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); if (p.text && p.text !== was) await firstLine(p); } return p; }
   for (const s of begun === 'restart' && S.stepsAgain || S.steps || []) await step(s);
   scans = 0; tried.length = 0; let last = '', seen = 0, gone = 0, still = 0, changed = 0;
@@ -315,6 +321,7 @@ async function reachText() {
     await dialogs(); await shutOwn(); const g = await game();
     if (!g) { if (!alive() && ++gone >= 3) throw new Stop('game-exited'); await sleep(1500); continue; } gone = 0;
     const p = await probe();
+    if (begun === 'reopen' && p.text === oldLine && !p.up) p.rects = []; // still the line from before the title, and not on the screen
     if (body(p) && p.text !== last) { log('text', p.text); last = p.text; await firstLine(p); const list = R.firsts?.[begun] || []; if (++seen >= 2 && (begun === 'first' || list.some(l => l.good) || seen > 11)) return p; }
     await desk('grab', 'now'); still = i && await desk('diff', 'now', 'before', ...g.client) < .004 ? still + 1 : 0; if (!still) changed++; await desk('grab', 'before');
     if (still < 2 || i % 6 === 0) await shot('way', { box: g.client, max: 800, frame: 'now' });
@@ -580,7 +587,8 @@ function judge() {
   if (R.backlog?.over?.drawn > .01 && R.backlog.over.share >= .3) why('log-overlap', JSON.stringify(R.backlog.over));
   if (R.backlog?.line) { const b = R.backlog.line; if (b.ruby[0] && !b.ruby[1] || b.cn[0] && !b.cn[1]) why('log-line-bare', JSON.stringify(b)); }
   if (R.steady) { const s = R.steady; if (s.retyped.length) why('twitch-retyped', `${s.retyped.length} in ${s.lines} lines, ${s.retyped[0].gap} ms`); if (!s.sizes.length && s.across?.length) why('twitch-size', `${s.across.length}: ${s.across[0].from} > ${s.across[0].to} (readings of like lines)`); if (s.sizes.length) why('twitch-size', `${s.sizes.length}: ${s.sizes[0].c} ${s.sizes[0].from} > ${s.sizes[0].to}${s.sizes[0].reading ? ' (reading)' : ''}`); }
-  if (R.turns) { const b = R.turns.filter(t => t.blinks?.length), e = R.turns.filter(t => turnOf.ours(t, R.ownGap) > EMPTY), by = [...new Set(R.turns.map(t => t.by))].join('+'); if (b.length) why('turn-blink', `${b.length}/${R.turns.filter(t => t.same).length} turns, ${Math.max(...b.flatMap(t => t.blinks.map(x => x.ms)))} ms, by ${by}`);
+  if (R.turns) { const b = R.turns.filter(t => t.blinks?.length), all = R.turns.filter(t => turnOf.ours(t, R.ownGap) > 50), e = all.filter(t => t.clock?.given), dim = all.filter(t => !t.clock?.given), by = [...new Set(R.turns.map(t => t.by))].join('+'); if (b.length) why('turn-blink', `${b.length}/${R.turns.filter(t => t.same).length} turns, ${Math.max(...b.flatMap(t => t.blinks.map(x => x.ms)))} ms, by ${by}`);
+    if (dim.length) why('turn-unclear', `${dim.length} turns, ${Math.max(...dim.map(t => t.gap))} ms, no telling whose`);
     if (e.length) why('turn-empty', `${e.length}/${R.turns.filter(t => !t.same).length} turns, ${median(e.map(t => t.gap))} ms, of it ours ${median(e.map(t => turnOf.ours(t, R.ownGap)))}, game alone ${R.ownGap ?? '?'}, by ${by}`); }
   if (R.buttons?.some(b => b.kept)) why('button-dead', R.buttons.filter(b => b.kept).map(b => b.name).join(' '));
   if (R.word && !R.word.popup) why('word-dead'); if (R.word && !R.word.sameLine) why('word-click-advanced'); if (R.stuck) why('stuck'); if (R.lost && L.length < 4) why('walk-lost');
@@ -594,7 +602,7 @@ const EARLY = new Set(['dialog', 'hung', 'download', 'unpack', 'no-program', 'no
 const stages = []; // every start of the game: [which, when]
 function finish() {
   try { const H = fs.readFileSync(path.join(OUT, 'hang', 'hang.txt'), 'utf8').split(/\r?\n/).filter(Boolean).map(l => [Date.parse(l.split(' ')[0]), l.split(' ').slice(3).join(' ')]); for (const [t, d] of H) { const s = stages.filter(s => s[1] < t).pop(); if (s) (s[2] ||= []).push(d); } } catch { } R.hangs = Object.fromEntries(stages.map(s => [s[0], s[2] || []])); for (const s of stages) if (s[2]) why('hang', s[0]); // each start, and the dumps of one that stopped answering for 20 seconds
-  if (R.firsts) { R.starts = starts(R.firsts); if (R.firsts.restart?.length && R.starts.restart !== 1) why('not-learned', `after a restart from line ${R.starts.restart || 'none'}`); if (R.firsts.reopen?.length && R.starts.reopen !== 1) why('not-learned', `begun again from line ${R.starts.reopen || 'none'}`); if (R.firsts.load?.length && R.starts.load !== 1) why('not-learned', `after loading from line ${R.starts.load || 'none'}`); if (R.firsts.rejoin?.length && R.starts.rejoin !== 1) why('not-learned', `joined again from line ${R.starts.rejoin || 'none'}`); }
+  if (R.firsts) { R.starts = starts(R.firsts); if (R.firsts.restart?.length && R.starts.restart !== 1) why('not-learned', `after a restart from line ${R.starts.restart || 'none'}`); if (R.starts.reopen === null) unjudged('begun again'); else if (R.firsts.reopen?.length && R.starts.reopen !== 1) why('not-learned', `begun again from line ${R.starts.reopen || 'none'}`); if (R.firsts.load?.length && R.starts.load !== 1) why('not-learned', `after loading from line ${R.starts.load || 'none'}`); if (R.firsts.rejoin?.length && R.starts.rejoin !== 1) why('not-learned', `joined again from line ${R.starts.rejoin || 'none'}`); }
   if (R.lines.length) judge();
   const down = clicks().filter(c => c.isolated).map(c => [Date.parse(c.at), c.x, c.y]); R.kept = free.filter(f => down.some(d => Math.abs(d[0] - f[0]) < 1500 && Math.abs(d[1] - f[1]) < 3 && Math.abs(d[2] - f[2]) < 3)).map(f => f.slice(1));
   R.verdict = !R.reasons.length ? 'pass' : R.reasons.every(r => r.code === 'log-open') ? 'unjudged' : R.lines.some(l => l.text) ? 'partial' : R.early ? 'not-run' : 'fail'; R.seconds = Math.round((Date.now() - started) / 1000); save();
@@ -656,7 +664,7 @@ function finish() {
       if (few) { if (turning === 1) await cdp('/reader/', STEADY, 5000).catch(() => 0); p = await turn(p, async () => (went = await advance(p)) ? nextLine(prev, 3500) : p); } else went = await advance(p); if (!went) throw new Stop('game-exited', 'while turning pages'); await sleep(500);
     }
     p = await settle('', 2500); for (let i = 0; i < 4 && [...p.text].filter(c => /[ぁ-んァ-ヶ一-龠]/.test(c)).length < 8 && !isChoice(p); i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); } // 「……」 is too little to see come and go
-    if (R.stuck && body(p) && p.text !== prev) R.stuck = false; /* a film, over by now */ say('log'); const up = await lineUp(p); if (!up && R.stuck) { R.stuck = false; log('stuck without a line: a title or a film'); } if (!WALK) { if (up) await backlog(p); else unjudged('log'); } /* RPG Maker has none */ p = await probe(); if (S.load && !S.loadFirst) try { say('load'); await loadAgain(p); p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } if (S.again) try { say('begin again'); begun = 'reopen'; for (const s of S.again) await step(s); p = await reachText(); } catch (e) { log('begin again', e.code || e.message); unjudged('begin again'); p = await probe(); } say('close MeguLit'); await leaveMeguLit(p);
+    if (R.stuck && body(p) && p.text !== prev) R.stuck = false; /* a film, over by now */ say('log'); const up = await lineUp(p); if (!up && R.stuck) { R.stuck = false; log('stuck without a line: a title or a film'); } if (!WALK) { if (up) await backlog(p); else unjudged('log'); } /* RPG Maker has none */ p = await probe(); if (S.load && !S.loadFirst) try { say('load'); await loadAgain(p); p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } if (S.again) try { say('begin again'); begun = 'reopen'; oldLine = (await probe()).text; for (const s of S.again) await step(s); p = await reachText(); } catch (e) { log('begin again', e.code || e.message); unjudged('begin again'); p = await probe(); } say('close MeguLit'); await leaveMeguLit(p);
     if (S.rejoin) { // MeguLit alone comes back to the game it left
       say('rejoin'); begun = 'rejoin'; clock = Date.now(); arm(LIMIT); if (startTask(['up', APP])) { await sleep(6000); try { await begin(); } catch (e) { why('rejoin-unread', `${e.code || ''} ${e.detail || e.message}`); } }
       cp.spawnSync('taskkill', ['/F', '/T', '/IM', 'MeguLit.exe'], { windowsHide: true }); await sleep(2000); }
