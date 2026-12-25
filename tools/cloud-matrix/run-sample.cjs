@@ -60,6 +60,7 @@ const optionsOf = p => { const c = p.extras.filter(e => /choice/.test(e.c) && e.
 async function origin() { const w = (await desk('wins')).find(x => x.title === 'MeguLit tools'); return w ? w.client : [0, 0, 0, 0]; }
 const median = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0;
 async function ink(frame, rects, o) { return rects.length ? desk('ink', frame, ...rects.flatMap(r => [r[0] + o[0], r[1] + o[1], r[2], r[3]])) : []; }
+const PAINT = `(()=>{const n=document.querySelector('.sentence-window .sentence-text .char-token');if(!n)return '';const s=getComputedStyle(n);return [s.webkitTextFillColor,s.webkitTextStrokeWidth,s.webkitTextStrokeColor,s.fontWeight,s.textShadow].join(' | ')})()`;
 const STUCK = fs.readFileSync(path.join(__dirname, 'guest', 'stuck.js'), 'utf8');
 const readerVisible = on => cdp('/reader/', `(document.documentElement.style.opacity=${on ? "''" : "'0'"},1)`, 5000).catch(() => 0);
 async function settle(prev, ms = 5000) { // the line on screen, once it stopped changing
@@ -275,10 +276,22 @@ async function pressButton(g) {
 }
 /* One of the first lines after the story began: is it MeguLit's, with the original hidden? By two pictures, with the reader page and without */
 let begun = 'first';
+/* The moment the game's own letters are let through under the reader's (draw.lookFromPicture): every frame of the first line's box, from when it came */
+let peek = null;
+async function peekWatch() { // beside the way to the dialogue: the first line the page has
+  for (const end = Date.now() + 600000; Date.now() < end; await sleep(120)) {
+    const p = await probe(); if (!p.rects.length || (p.text.match(/[ぁ-ヺ一-鿿]/g) || []).length < 5) continue; const g = await game(), o = await origin(); if (!g) continue;
+    const x = Math.min(...p.rects.map(r => r[0])) + o[0] - 12, y = Math.min(...p.rects.map(r => r[1])) + o[1] - 34, X = Math.max(...p.rects.map(r => r[0] + r[2])) + o[0] + 12, Y = Math.max(...p.rects.map(r => r[1] + r[3])) + o[1] + 40;
+    const box = [Math.max(x, g.client[0]), Math.max(y, g.client[1]), Math.min(X, g.client[0] + g.client[2]), Math.min(Y, g.client[1] + g.client[3])].map(Math.round); if (!await desk('watch', box[0], box[1], box[2] - box[0], box[3] - box[1], 5200, 0)) continue;
+    await sleep(5300); const { times } = await desk('watched'); R.peek = { text: p.text, times: [], shots: [] };
+    for (let k = 0, last = -99; k < times.length; k++) { if (times[k] - last < 30) continue; last = times[k]; await desk('pick', k, 'peek'); R.peek.times.push(Math.round(times[k])); R.peek.shots.push(await shot('peek', { frame: 'peek' })); } log('peek', p.text, R.peek.times.length); return;
+  }
+}
 async function firstLine(p) {
+  if (begun === 'first') await peek;
   const list = (R.firsts ||= {})[begun] ||= []; if (list.length > 11 || list.some(l => l.good)) return; await sleep(900); const q = await probe(); if (q.text.startsWith(p.text)) p = q; const g = await game(), o = await origin(); if (!g) return;
   await desk('grab', 'on'); await readerVisible(false); await sleep(350); await desk('grab', 'bare'); await readerVisible(true); const on = median(await ink('on', p.rects, o)), bare = median(await ink('bare', p.rects, o));
-  const l = { text: p.text.slice(0, 40), on, bare, good: on >= .03 && bare <= on * .4 }; list.push(l); l.shot = await shot(`${begun}-${list.length}-on`, { box: g.client, max: 1280, frame: 'on' }); l.under = await shot(`${begun}-${list.length}-under`, { box: g.client, max: 1280, frame: 'bare' }); log('first lines', begun, l); save();
+  const paint = await cdp('/reader/', PAINT, 5000).catch(() => ''); const l = { paint, text: p.text.slice(0, 40), on, bare, good: on >= .03 && bare <= on * .4 }; list.push(l); l.shot = await shot(`${begun}-${list.length}-on`, { box: g.client, max: 1280, frame: 'on' }); l.under = await shot(`${begun}-${list.length}-under`, { box: g.client, max: 1280, frame: 'bare' }); log('first lines', begun, l); save();
 }
 /* What was learned has to be there at once the next time: back to the title and into the story again (only where the sample says how), then the game and MeguLit both started anew with the same data */
 async function again(exe, begin) {
@@ -331,7 +344,7 @@ async function inspect(i, prev, again = 0) {
   for (let t = 0, q = p; ; t++) { L.cn = q.cn; if (TRANSLATED(q.cn) || t > 9) break; await sleep(600); q = await probe(); if (q.text !== p.text) break; } // the translation comes from the network
   await overlaps('line' + i); await desk('grab', 'on'); try { L.state = JSON.parse(await cdp('/reader/', STUCK, 8000)); } catch (e) { L.state = String(e.message); } await desk('grab', 'later'); await readerVisible(false); await sleep(350); await desk('grab', 'bare'); await readerVisible(true);
   await shot(`line${i}-on`, { box: g.client, frame: 'on' }); await shot(`line${i}-reader-hidden`, { box: g.client, frame: 'bare' });
-  const [on, bare] = [await ink('on', p.rects, o), await ink('bare', p.rects, o)]; L.on = median(on); L.bare = median(bare); if (!L.on) { await shot(`line${i}-later`, { box: g.client, frame: 'later' }); log('nothing drawn', i, median(await ink('later', p.rects, o)), L.state); }
+  const [on, bare] = [await ink('on', p.rects, o), await ink('bare', p.rects, o)]; L.on = median(on); L.bare = median(bare); L.paint = await cdp('/reader/', PAINT, 5000).catch(() => ''); if (!L.on) { await shot(`line${i}-later`, { box: g.client, frame: 'later' }); log('nothing drawn', i, median(await ink('later', p.rects, o)), L.state); }
   L.outside = p.rects.filter(r => r[2] <= 0 || r[0] + o[0] < g.client[0] - 4 || r[1] + o[1] < g.client[1] - 4 || r[0] + r[2] + o[0] > g.client[0] + g.client[2] + 4 || r[1] + r[3] + o[1] > g.client[1] + g.client[3] + 4).length;
   L.stale = p.extras.filter(e => /place-line/.test(e.c)).map(e => e.t.slice(0, 20)); L.box = p.rects[0]; L.ruby = p.ruby;
   if (again < 2 && grew(p, await probe(), at)) { R.lines.pop(); return inspect(i, prev, again + 1); } return p;
@@ -567,7 +580,7 @@ function finish() {
         await sleep(5000); return call('launch', { id: saved.id, mode: 'learn' }); });
       let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } await shot('window', { max: 1280 });
       if (!g) throw new Stop(alive() ? 'no-window' : 'game-exited', JSON.stringify((await desk('wins')).filter(w => w.client[2] > 60).map(w => [w.title, w.cls, w.client]))); R.window = g.client; save();
-      say('to the dialogue'); await sleep(3000); const p = await reachText(); R.steps.text = Math.round((Date.now() - started) / 1000); save(); return p;
+      say('to the dialogue'); if (begun === 'first') peek = peekWatch().catch(e => log('peek', e.message)); await sleep(3000); const p = await reachText(); R.steps.text = Math.round((Date.now() - started) / 1000); save(); return p;
     };
     // some games end by themselves the first time they start on a new machine, with or without MeguLit: judged by the second start, both are in the result
     let p = await begin().catch(async e => {
