@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: 取程序
+run-name: "取程序 ${{ inputs.ref }} ${{ inputs.tag }}"
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch or commit of ilynthn/MeguLit", required: true }
+      tag: { description: "Filled in by the local tool to find its own run", required: false, default: "" }
+permissions:
+  contents: read
+  actions: read
+# The kept program of a commit, for a machine of our own: encrypted, for a day.
+jobs:
+  build:
+    name: 编译
+    uses: ./.github/workflows/build.yml
+    with: { ref: "${{ inputs.ref }}" }
+  hand:
+    name: 打包
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness, sparse-checkout: tools/cloud-matrix, persist-credentials: false }
+      - uses: actions/cache/restore@v4
+        with: { path: app, key: "${{ needs.build.outputs.app }}", fail-on-cache-miss: true, enableCrossOsArchive: true }
+      - shell: bash
+        env: { CLOUD_MATRIX_KEY: "${{ secrets.CLOUD_MATRIX_KEY }}" }
+        run: du -sm app && node harness/tools/cloud-matrix/seal.cjs seal app app.sealed
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: app.sealed, retention-days: 1, compression-level: 0 }
