@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 /* When the page got the places and the text of a line, how long it worked on each, and every frame that came late. Times are the clock's own
    (Date.now), like the logs. window.__turnMarks.take() -> [[what, at ms, took ms, about], ...] since the last take; stop() puts all back */
 (()=>{window.__turnMarks?.stop();const b=window.__megulitChinese,undo=[];let marks=[],run=true,last=0;
@@ -11,4 +10,7 @@ let was='';/* the page's own work of a frame (scripts, style, layout, paint reco
    little of it was waiting for the picture to be drawn and shown, not for the page */
 const free=new MessageChannel();let begun=0;free.port1.onmessage=()=>{const d=performance.now()-begun;if(run&&d>8)mark('frame work',begun,d,'')};undo.push(()=>free.port1.close());
 const frame=at=>{if(!run)return;requestAnimationFrame(frame);begun=at;free.port2.postMessage(0);if(last&&at-last>25)mark('late frame',last,at-last,'');last=at;const s=shown().map(e=>e.textContent).join('');if(s!==was){was=s;mark('letters',performance.now(),0,[...s].length+' '+s.slice(-8))}};requestAnimationFrame(frame);
+/* what a frame over 50 ms was made of (Chromium's own record): js = scripts, forced = style and layout asked for by scripts (part of js), render = style, layout and paint after them; then the longest scripts */
+try{const po=new PerformanceObserver(l=>{for(const e of l.getEntries()){const S=[...e.scripts||[]],sum=k=>Math.round(S.reduce((n,x)=>n+(x[k]||0),0)),end=e.startTime+e.duration;
+ mark('long frame',e.startTime,e.duration,'js '+sum('duration')+' forced '+sum('forcedStyleAndLayoutDuration')+' render '+Math.round(e.styleAndLayoutStart?end-e.styleAndLayoutStart:0)+' | '+S.sort((a,b)=>b.duration-a.duration).slice(0,3).map(x=>Math.round(x.duration)+' '+(x.sourceFunctionName||x.invoker||'')+'@'+String(x.sourceURL||'').split('/').pop().split('?')[0]).join(', '))}});po.observe({type:'long-animation-frame',buffered:false});undo.push(()=>po.disconnect())}catch{}
 window.__turnMarks={take(){const m=marks;marks=[];return JSON.stringify(m)},stop(){run=false;for(const u of undo)u()}};return 1})()
