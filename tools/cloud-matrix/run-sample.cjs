@@ -292,7 +292,8 @@ async function again(exe, begin) {
 async function loadAgain(p) {
   p = await settle('', 2500); const saved = p.text; if (!body(p)) return unjudged('load'); for (const s of S.save || []) await step(s);
   for (let i = 0; i < 2; i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); } if (p.text === saved || !p.text) return unjudged('load');
-  begun = 'load'; for (const s of S.load) await step(s); const until = Date.now() + 6000; do { p = await probe(); if (p.text === saved) break; await sleep(400); } while (Date.now() < until);
+  begun = 'load'; for (const s of S.load) await step(s); const back = async () => { for (const until = Date.now() + 6000; p.text !== saved && Date.now() < until;) { await sleep(400); p = await probe(); } }; await back();
+  if (p.text !== saved) { /* perhaps it asks first */ await shot('load-asks', { max: 1280 }); await front(await game()); await desk('key', VK.enter); await back(); }
   log('load', { saved, now: p.text }); if (p.text === saved) return firstLine(p); await shot('load-unread', { max: 1280 }); ((R.firsts ||= {}).load ||= []).push({ text: saved.slice(0, 40), good: false, unread: true });
   for (let i = 0; i < 4 && !R.firsts.load.some(l => l.good); i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); if (p.text && p.text !== was) await firstLine(p); }
 }
