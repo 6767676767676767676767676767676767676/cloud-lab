@@ -1,0 +1,525 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Made by tools/cloud-matrix/make-branch-tests.cjs from MeguLit's own ci.yml. Not to be edited by hand.
+name: 分支测试
+run-name: "分支测试 ${{ inputs.ref }} ${{ inputs.tag }}"
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch or commit of ilynthn/MeguLit", required: true }
+      tag: { description: "Filled in by the local tool to find its own run", required: false, default: "" }
+permissions:
+  contents: read
+concurrency: { group: "branch-tests-${{ inputs.ref }}", cancel-in-progress: true }
+jobs:
+  commits:
+    name: 取提交
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs: { head: "${{ steps.c.outputs.head }}", main: "${{ steps.c.outputs.main }}" }
+    steps:
+      - id: c
+        name: Only from a branch of ilynthn/MeguLit
+        shell: bash
+        env: { REF: "${{ inputs.ref }}" }
+        run: |
+          git clone -q --bare --filter=tree:0 https://github.com/ilynthn/MeguLit refs.git && cd refs.git
+          if sha=$(git rev-parse --verify --quiet --end-of-options "refs/heads/$REF^{commit}"); then :
+          elif [[ "$REF" =~ ^[0-9a-f]{7,40}$ ]] && sha=$(git rev-parse --verify --quiet "$REF^{commit}") && [ -n "$(git branch --contains "$sha")" ]; then :
+          else echo "::error::not a branch of ilynthn/MeguLit, or a commit on one"; exit 1; fi
+          echo "head=$sha" >> "$GITHUB_OUTPUT"; echo "main=$(git rev-parse refs/heads/main)" >> "$GITHUB_OUTPUT"
+  syntax:
+    needs: commits
+    name: 语法检查
+    runs-on: ubuntu-latest
+    env: { MAIN: "${{ needs.commits.outputs.main }}", HEAD: "${{ needs.commits.outputs.head }}" }
+    timeout-minutes: 10
+    outputs:
+      cargo: ${{ steps.changes.outputs.cargo }}
+      engine: ${{ steps.changes.outputs.engine }}
+      shards: ${{ steps.tests.outputs.shards }}
+      selective: ${{ steps.tests.outputs.selective }}
+    steps:
+      - name: main with the branch merged into it
+        shell: bash
+        run: |
+          git init -q . && git remote add origin https://github.com/ilynthn/MeguLit
+          git fetch -q --filter=blob:none origin "$MAIN" "$HEAD" && git checkout -q "$MAIN"
+          git -c user.name=branch-tests -c user.email=branch-tests@users.noreply.github.com merge -q --no-ff -m merge "$HEAD"
+
+      # cargo check reads desktop/ and, through tauri's frontendDist, web/. Pull requests that touch neither (nor this
+      # workflow) skip it; pushes, tags and manual runs always run it.
+      - name: Does this change reach cargo check
+        id: changes
+        shell: bash
+        run: |
+          if true && git diff --quiet HEAD^1 HEAD -- desktop web .github/workflows/ci.yml; then
+            echo cargo=false >> "$GITHUB_OUTPUT"
+          else
+            echo cargo=true >> "$GITHUB_OUTPUT"
+          fi
+          # engine/ (megulit-engine) also compiles in the cx key tables of services/original-engines.
+          if true && git diff --quiet HEAD^1 HEAD -- engine services/original-engines/cx-schemes.json services/original-engines/cx-hx-schemes.json .github/workflows/ci.yml; then
+            echo engine=false >> "$GITHUB_OUTPUT"
+          else
+            echo engine=true >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Free accounts run 20 jobs at a time, and eight full shards per pull request kept the queue over an hour long. A
+      # pull request runs only the tests its change reaches (tools/changed-tests.cjs, which selects the whole suite when the
+      # change is on shared ground), one shard per 12 recorded minutes; none when it reaches no test. Pushes to main, tags
+      # and manual runs run the whole suite in tools/test-shards.cjs FULL_SHARDS shards.
+      - name: Which tests this change runs
+        id: tests
+        shell: bash
+        run: |
+          if true; then
+            node tools/changed-tests.cjs --base HEAD^1 --rev HEAD --out "$RUNNER_TEMP/selected-tests.txt"
+            node tools/test-shards.cjs --matrix --files "$RUNNER_TEMP/selected-tests.txt" > "$RUNNER_TEMP/matrix.json"
+          else
+            node tools/test-shards.cjs --matrix > "$RUNNER_TEMP/matrix.json"
+          fi
+          echo "shards=$(jq -c .shard "$RUNNER_TEMP/matrix.json")" >> "$GITHUB_OUTPUT"
+          echo "selective=$(jq -r 'if .files then "true" else "false" end' "$RUNNER_TEMP/matrix.json")" >> "$GITHUB_OUTPUT"
+          jq -r '"Test shards: \(.shard | length); test files: \(if .files then (.files | length | tostring) else "all" end)"' "$RUNNER_TEMP/matrix.json"
+
+      - name: node --check every script
+        shell: bash
+        run: |
+          find web services core tools validation -type f \( -iname '*.js' -o -iname '*.cjs' -o -iname '*.mjs' \) \
+            -not -path '*/node_modules/*' -print0 > "$RUNNER_TEMP/js-files"
+          count=$(tr -cd '\0' < "$RUNNER_TEMP/js-files" | wc -c)
+          if [ "$count" -eq 0 ]; then echo 'No JavaScript files found'; exit 1; fi
+          # .js files are either classic scripts or ES modules: accept the file if it parses as either.
+          check='node --check "$1" 2>/dev/null && exit 0
+            case "$1" in
+              *.js|*.JS) copy="$RUNNER_TEMP/$(basename "$1").$$.mjs"; cp "$1" "$copy"; node --check "$copy" && exit 0;;
+              *) node --check "$1";;
+            esac
+            echo "::error file=$1::Syntax error"; exit 1'
+          if xargs -0 -n 1 -P "$(nproc)" bash -c "$check" _ < "$RUNNER_TEMP/js-files"; then
+            echo "Checked $count files"
+          else
+            echo "Checked $count files; see the errors above"; exit 1
+          fi
+
+  native:
+    needs: commits
+    name: 编译原生程序
+    runs-on: windows-latest
+    env: { MAIN: "${{ needs.commits.outputs.main }}", HEAD: "${{ needs.commits.outputs.head }}" }
+    timeout-minutes: 30
+    steps:
+      - name: main with the branch merged into it
+        shell: bash
+        run: |
+          git init -q . && git remote add origin https://github.com/ilynthn/MeguLit
+          git fetch -q --filter=blob:none origin "$MAIN" "$HEAD" && git checkout -q "$MAIN"
+          git -c user.name=branch-tests -c user.email=branch-tests@users.noreply.github.com merge -q --no-ff -m merge "$HEAD"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The binaries depend only on native/, the build steps below and the runner image (its Visual Studio and .NET).
+      # A hit restores binaries that were built and self-tested from exactly these inputs, so the build is skipped.
+      - name: Runner image
+        id: image
+        shell: pwsh
+        run: '"id=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT'
+
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: |
+            native/**/*.dll
+            native/**/*.exe
+          key: native-${{ steps.image.outputs.id }}-${{ hashFiles('native/**', 'engine/src/**', 'engine/Cargo.*', 'services/original-engines/cx*schemes.json', '.github/workflows/ci.yml') }}
+
+      - name: C# helpers (.NET Framework csc)
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $csc /nologo /target:exe /optimize+ /out:native\GameProcess.exe native\GameProcess.cs; if ($LASTEXITCODE) { throw 'GameProcess' }
+          & $csc /nologo /target:exe /optimize+ /platform:x86 /out:native\HookInjector32.exe native\HookInjector.cs native\HookTarget.cs; if ($LASTEXITCODE) { throw 'HookInjector32' }
+          & $csc /nologo /target:exe /optimize+ /platform:x64 /out:native\HookInjector64.exe native\HookInjector.cs native\HookTarget.cs; if ($LASTEXITCODE) { throw 'HookInjector64' }
+          & $csc /nologo /target:exe /optimize+ /reference:System.Security.dll /out:native\KeyVault.exe native\KeyVault.cs; if ($LASTEXITCODE) { throw 'KeyVault' }
+
+      - name: Native DLLs from native/native-builds.json (MSVC) with self-tests and staleness check
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          # E667: the shipped native DLLs are untracked; beta37/38 packaged MeguLitFont/MeguLitHook32 builds older than their
+          # sources. Every entry marked "ci" is built and self-tested here (the font DLL test only checks its version export
+          # when the runner has no Japanese font); entries needing a tree that is not in the repository (the LunaHook source
+          # of MeguLitHook32, GalWindowBridge's WinRT metadata) are built by Build.ps1 and checked by tools/native-stale.cjs.
+          # The DirectPlay decline DLLs that validation/directplay.test.cjs reads are one of the "ci" entries.
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path $vswhere)) { throw "vswhere not found at $vswhere" }
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'No Visual Studio with the C++ toolset on this runner' }
+          $env:MEGULIT_VS = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          $env:MEGULIT_VS_X86 = 'none'
+          foreach ($nb in (Get-Content native\native-builds.json -Raw | ConvertFrom-Json)) {
+            if (-not $nb.ci) { continue }
+            & cmd /c ($nb.build -replace '/', '\')
+            if ($LASTEXITCODE) { throw "native build failed: $($nb.name)" }
+            foreach ($o in $nb.outputs) { if (-not (Test-Path $o)) { throw "$($nb.build) did not produce $o" } }
+            foreach ($t in @($nb.selftests)) {
+              if (-not $t) { continue }
+              if ($t -like '*.ps1') { & pwsh -NoProfile -File $t } else { & cmd /c ($t -replace '/', '\') }
+              if ($LASTEXITCODE) { throw "native self-test failed: $($nb.name) ($t)" }
+            }
+          }
+          node tools/native-stale.cjs --ci
+          if ($LASTEXITCODE) { throw 'a native binary is older than its sources' }
+
+      - name: Hook bridge (Roslyn) with self-test
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./native/Build-HookBridge.ps1 -OutputPath native/HookBridge.exe
+
+      - name: Build the script reader used by the original-text and semantic replay tests
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          cargo build --locked --manifest-path engine/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item engine/target/debug/megulit-engine.exe native/megulit-engine.exe
+
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            native/**/*.dll
+            native/**/*.exe
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-binaries
+          path: |
+            native/**/*.dll
+            native/**/*.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  cargo:
+    name: 主程序 cargo check
+    needs: [commits, syntax]
+    if: needs.syntax.outputs.cargo == 'true'
+    runs-on: windows-latest
+    env: { MAIN: "${{ needs.commits.outputs.main }}", HEAD: "${{ needs.commits.outputs.head }}" }
+    timeout-minutes: 30
+    steps:
+      - name: main with the branch merged into it
+        shell: bash
+        run: |
+          git init -q . && git remote add origin https://github.com/ilynthn/MeguLit
+          git fetch -q --filter=blob:none origin "$MAIN" "$HEAD" && git checkout -q "$MAIN"
+          git -c user.name=branch-tests -c user.email=branch-tests@users.noreply.github.com merge -q --no-ff -m merge "$HEAD"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      - name: cargo fetch + check
+        shell: pwsh
+        run: |
+          cargo fetch --locked --manifest-path desktop/Cargo.toml
+          cargo check --locked --manifest-path desktop/Cargo.toml
+
+  engine:
+    name: 脚本引擎 cargo test
+    needs: [commits, syntax]
+    if: needs.syntax.outputs.engine == 'true'
+    runs-on: ubuntu-latest
+    env: { MAIN: "${{ needs.commits.outputs.main }}", HEAD: "${{ needs.commits.outputs.head }}" }
+    timeout-minutes: 20
+    steps:
+      - name: main with the branch merged into it
+        shell: bash
+        run: |
+          git init -q . && git remote add origin https://github.com/ilynthn/MeguLit
+          git fetch -q --filter=blob:none origin "$MAIN" "$HEAD" && git checkout -q "$MAIN"
+          git -c user.name=branch-tests -c user.email=branch-tests@users.noreply.github.com merge -q --no-ff -m merge "$HEAD"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+
+      - name: cargo test
+        run: cargo test --locked --manifest-path engine/Cargo.toml
+
+  tests:
+    name: 测试 ${{ matrix.shard }}/${{ strategy.job-total }}
+    # Waits for the cheap syntax check so that a broken script does not occupy Windows test runners.
+    needs: [commits, syntax, native]
+    # A pull request whose change reaches no test file runs no shard.
+    if: needs.syntax.outputs.shards != '[]'
+    runs-on: windows-latest
+    env: { MAIN: "${{ needs.commits.outputs.main }}", HEAD: "${{ needs.commits.outputs.head }}" }
+    # Shards of about 12 minutes each (tools/test-shards.cjs --report 9). Four shards took 20-29 minutes and one was
+    # cancelled at the old 30-minute limit; refresh tools/test-timings.json with tools/refresh-test-timings.cjs.
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # The syntax job's "Which tests this change runs": all FULL_SHARDS shards, or fewer for a pull request.
+        shard: ${{ fromJSON(needs.syntax.outputs.shards) }}
+    steps:
+      - name: main with the branch merged into it
+        shell: bash
+        run: |
+          git init -q . && git remote add origin https://github.com/ilynthn/MeguLit
+          git fetch -q --filter=blob:none origin "$MAIN" "$HEAD" && git checkout -q "$MAIN"
+          git -c user.name=branch-tests -c user.email=branch-tests@users.noreply.github.com merge -q --no-ff -m merge "$HEAD"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          # Caches npm's download cache, keyed on these lock files; npm ci still installs from the lock files.
+          cache: npm
+          cache-dependency-path: |
+            relay/package-lock.json
+            tools/playwright/package-lock.json
+
+      - name: Install relay test dependencies
+        working-directory: relay
+        run: npm ci --ignore-scripts --include=dev
+
+      # About 60 test files drive the reader and the main window in headless Edge through playwright-core
+      # (validation/helpers/playwright.cjs). Without it they skipped their browser part on every CI run; under CI the
+      # helper now fails the file instead. The browser is the runner's own Microsoft Edge (channel 'msedge'): no
+      # playwright browser download. CI and development only; nothing here goes into the release package.
+      - name: playwright-core for the browser tests
+        working-directory: tools/playwright
+        shell: pwsh
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'npm ci in tools/playwright failed' }
+          $pw = (Resolve-Path node_modules/playwright-core).Path
+          "MEGULIT_PLAYWRIGHT=$pw" >> $env:GITHUB_ENV
+          $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+          if (-not (Test-Path -LiteralPath $edge)) { throw "Microsoft Edge not found at $edge" }
+          Write-Host "playwright-core $((Get-Content node_modules/playwright-core/package.json -Raw | ConvertFrom-Json).version), Edge $((Get-Item -LiteralPath $edge).VersionInfo.ProductVersion)"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-binaries
+          path: native
+
+      # validation/reader-bootstrap.test.cjs reads tauri's core.js from the locked crate in a Cargo registry. Unpack only
+      # that crate, checked against its Cargo.lock checksum, instead of installing Rust and fetching every dependency.
+      - name: Locked tauri crate
+        shell: pwsh
+        run: |
+          $m = [regex]::Match((Get-Content desktop/Cargo.lock -Raw), 'name = "tauri"\s+version = "([^"]+)"\s+source = "registry\+https://github\.com/rust-lang/crates\.io-index"\s+checksum = "([0-9a-f]{64})"')
+          if (-not $m.Success) { throw 'desktop/Cargo.lock has no crates.io tauri package' }
+          $version = $m.Groups[1].Value
+          $crate = Join-Path $env:RUNNER_TEMP "tauri-$version.crate"
+          Invoke-WebRequest "https://static.crates.io/crates/tauri/tauri-$version.crate" -OutFile $crate
+          if ((Get-FileHash $crate -Algorithm SHA256).Hash -ne $m.Groups[2].Value) { throw "tauri-$version.crate does not match its Cargo.lock checksum" }
+          $cargoHome = Join-Path $env:RUNNER_TEMP 'cargo'
+          $src = Join-Path $cargoHome 'registry\src\index.crates.io'
+          New-Item -ItemType Directory -Force $src | Out-Null
+          tar -xzf $crate -C $src
+          if ($LASTEXITCODE) { throw "could not unpack tauri-$version.crate" }
+          if (-not (Test-Path (Join-Path $src "tauri-$version\scripts\core.js"))) { throw "tauri-$version has no scripts/core.js" }
+          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
+
+      # A new runner reads each block of its disk image the first time it is touched (390 MiB of fonts: about 7 s).
+      # The reader's UI faces (Yu Gothic UI, Microsoft YaHei UI) were first read inside the replay's first bound frame:
+      # 0.6-2 s on the renderer main thread, 81 ms once these files had been read (2026-12-06, #1843 CI A/B). On a
+      # player's PC they are the Windows UI fonts and already in memory. Read them once before any test.
+      - name: Read the system fonts into the file cache
+        shell: pwsh
+        run: |
+          $sw = [Diagnostics.Stopwatch]::StartNew(); $bytes = 0
+          foreach ($f in Get-ChildItem C:\Windows\Fonts -File) { $bytes += [IO.File]::ReadAllBytes($f.FullName).Length }
+          Write-Host "Read $([math]::Round($bytes / 1MB)) MiB of fonts in $($sw.ElapsedMilliseconds) ms"
+
+      # C# replay fixtures (validation/helpers/roslyn-compile.cjs) are compiled once for their exact inputs and kept between runs:
+      # one csc run on a runner hung for its whole 120 s (2026-12-15, CI #2322); with the cache most runs do not start csc.
+      - name: Runner image
+        id: image
+        shell: pwsh
+        run: '"id=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT'
+
+      - uses: actions/cache/restore@v4
+        id: roslyn
+        with:
+          path: ${{ runner.temp }}/roslyn-fixtures
+          # A new test or a shard reassignment can introduce a new compiler invocation.
+          # A prefix hit only seeds the directory. The helper checks every build's inputs.
+          key: roslyn-fixtures-${{ steps.image.outputs.id }}-${{ matrix.shard }}-${{ hashFiles('native/**/*.cs', 'validation/**/*.cs', 'validation/**/*.cjs', 'tools/test-shards.cjs', 'tools/test-timings.json') }}
+          restore-keys: roslyn-fixtures-${{ steps.image.outputs.id }}-${{ matrix.shard }}-
+
+      # The same selection as the syntax job's, from the same commit. A job output could carry the list, but more than a
+      # thousand file names do not fit in one Windows environment variable.
+      - name: Test files this pull request selected
+        if: needs.syntax.outputs.selective == 'true'
+        shell: pwsh
+        run: |
+          $list = Join-Path $env:RUNNER_TEMP 'selected-tests.txt'
+          node tools/changed-tests.cjs --base HEAD^1 --rev HEAD --out $list
+          if ($LASTEXITCODE) { throw 'Test selection failed (tools/changed-tests.cjs)' }
+          "MEGULIT_TEST_LIST=$list" >> $env:GITHUB_ENV
+
+      - name: Unit and integration tests
+        id: tests
+        shell: pwsh
+        run: |
+          $env:MEGULIT_ROSLYN_CSC = ./native/Build-HookBridge.ps1 -CompilerPathOnly
+          $env:MEGULIT_ROSLYN_CACHE = Join-Path $env:RUNNER_TEMP 'roslyn-fixtures'
+          # Rebuild the archive from this run's hits and misses. Otherwise each prefix
+          # restore carries forward obsolete builds and every random temp source path.
+          if (Test-Path -LiteralPath $env:MEGULIT_ROSLYN_CACHE -PathType Container) {
+            Rename-Item -LiteralPath $env:MEGULIT_ROSLYN_CACHE -NewName 'roslyn-restored'
+            $env:MEGULIT_ROSLYN_RESTORED = Join-Path $env:RUNNER_TEMP 'roslyn-restored'
+          }
+          # Use the real temp path for fixtures that reject redirected paths.
+          $env:TEMP = node -p "require('node:fs').realpathSync.native(require('node:os').tmpdir())"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $env:TEMP -PathType Container)) { throw 'Could not resolve test temp directory' }
+          $env:TMP = $env:TEMP
+          # Every node process in the test run refuses api / cn-api.megulit.com (tools/no-live-relay.cjs) and never starts the
+          # PC's Anki (tools/no-real-anki.cjs). Set here, not on the job: actions/checkout also runs node, before the files exist.
+          $guard = (Resolve-Path tools/no-live-relay.cjs).Path.Replace([char]92, [char]47)  # NODE_OPTIONS reads backslashes inside quotes as escapes
+          $ankiGuard = (Resolve-Path tools/no-real-anki.cjs).Path.Replace([char]92, [char]47)
+          $env:NODE_OPTIONS = "--require `"$guard`" --require `"$ankiGuard`""
+          if ($false) {
+            $memoryMiB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB)
+            Write-Host "Test runner: $([Environment]::ProcessorCount) logical CPUs, $memoryMiB MiB RAM"
+            $sampler = Start-Job -FilePath ./tools/sample-test-processes.ps1
+          }
+          # Keep the whole runner for one test file, including browsers and services launched through helpers.
+          # The single-slot planner balances their recorded wall times across independent runners.
+          # A pull request runs only its selected files (MEGULIT_TEST_LIST, one per line); other runs, the whole suite.
+          $selection = if ($env:MEGULIT_TEST_LIST) { @('--files', $env:MEGULIT_TEST_LIST) } else { @() }
+          $files = @(node tools/test-shards.cjs ${{ matrix.shard }} ${{ strategy.job-total }} @selection)
+          if ($LASTEXITCODE -or -not $files.Count) { throw 'Could not get test files for this shard' }
+
+          $failed = $false
+          $count = 0
+          $timings = @{}
+          $batchErrors = [System.Collections.Generic.List[string]]::new()
+          Set-Content -LiteralPath test-output.txt -Value '' -NoNewline
+
+          function Record-BatchResult([string]$name, [int]$exitCode, [string]$outText, [string]$timeFile) {
+            if ($exitCode -ne 0) { $script:failed = $true }
+            $m = [regex]::Match($outText, '(?m)^(?:#|ℹ) tests (\d+)')
+            if (-not $m.Success -or [int]$m.Groups[1].Value -eq 0) {
+              $script:batchErrors.Add("Test runner ($name) reported zero tests")
+            } else {
+              $script:count += [int]$m.Groups[1].Value
+            }
+            if (Test-Path -LiteralPath $timeFile) {
+              $rawTimes = Get-Content -LiteralPath $timeFile -Raw -Encoding utf8
+              if (-not [string]::IsNullOrWhiteSpace($rawTimes)) {
+                $batchObj = $rawTimes | ConvertFrom-Json
+                foreach ($prop in $batchObj.PSObject.Properties) { $script:timings[$prop.Name] = $prop.Value }
+              } elseif ($exitCode -eq 0) {
+                $script:batchErrors.Add("Test runner ($name) wrote empty timings file")
+              }
+            } elseif ($exitCode -eq 0) {
+              $script:batchErrors.Add("Test runner ($name) wrote no timings file")
+            }
+          }
+
+          function Invoke-TestBatch([string]$name, [string[]]$files) {
+            $timeFile = Join-Path $env:RUNNER_TEMP "test-file-times-$name.json"
+            Remove-Item -LiteralPath $timeFile -Force -ErrorAction SilentlyContinue
+            $batchOutput = $null
+            & node --test --test-force-exit --test-concurrency=1 `
+              --test-reporter=tap --test-reporter-destination=stdout `
+              --test-reporter=./tools/test-file-times.mjs "--test-reporter-destination=$timeFile" `
+              @files 2>&1 | Tee-Object -Variable batchOutput | Tee-Object -FilePath test-output.txt -Append
+            $exitCode = if ($null -eq $LASTEXITCODE) { 1 } else { [int]$LASTEXITCODE }
+            $outText = if ($batchOutput) { ($batchOutput | ForEach-Object { $_.ToString() }) -join "`n" } else { '' }
+            Record-BatchResult $name $exitCode $outText $timeFile
+          }
+
+          Invoke-TestBatch 'shard' $files
+
+          # One more try for the files that are known to be timing-sensitive on a shared runner (headless Edge, the real-time
+          # replay, a throttled local HTTP server, the C# compiler, software WebGL). This is not for tests in general: a failure
+          # in any other file, or one that cannot be tied to a file, fails the job as before. Only the failed files run again,
+          # alone and one at a time, after the first pass has finished, so the machine is quiet. The retry is never silent: a
+          # FLAKY-RETRY line in the log, a warning annotation and a row in the job summary name each file, and a file that fails
+          # twice fails the job. The list and the numbers behind it are in the pull request that added this block.
+          $flakyFiles = @(
+            'validation/games-regression.test.cjs', 'validation/setup-download.test.cjs', 'validation/torch-render-temp.test.cjs',
+            'validation/home-card-motion.test.cjs', 'validation/unity-kemco-snapshot.test.cjs', 'validation/reader-notice-layout.test.cjs',
+            'validation/altt-panel-contrast.test.cjs', 'validation/mychip-layout.test.cjs', 'validation/cardinal-cdp.test.cjs',
+            'validation/window-chrome.test.cjs', 'validation/learning-theme-layout.test.cjs', 'validation/library-switch-motion.test.cjs',
+            'validation/lookup-card-size.test.cjs', 'validation/kana-best-score.test.cjs', 'validation/sentence-voice-label.test.cjs',
+            'validation/v4-settings-live-sync.test.cjs', 'validation/words-delete-empty-state.test.cjs', 'validation/reader-opening-notice.test.cjs'
+          )
+          if ($failed -and -not $batchErrors.Count) {
+            $failedFiles = [System.Collections.Generic.HashSet[string]]::new()
+            $unmapped = 0
+            $pending = $false
+            foreach ($line in [System.IO.File]::ReadLines((Get-Item -LiteralPath test-output.txt).FullName)) {
+              if ($line -match '^\s*not ok \d+') {
+                if ($pending) { $unmapped++ }
+                $pending = $true
+              } elseif ($pending -and $line -match "location: '[^']*validation\\+([A-Za-z0-9._-]+\.test\.cjs)") {
+                [void]$failedFiles.Add("validation/$($Matches[1])")
+                $pending = $false
+              }
+            }
+            if ($pending) { $unmapped++ }
+            $retry = @($failedFiles | Where-Object { $_ -in $flakyFiles } | Sort-Object)
+            if ($unmapped -eq 0 -and $failedFiles.Count -gt 0 -and $retry.Count -eq $failedFiles.Count -and $retry.Count -le 4) {
+              foreach ($f in $retry) {
+                Write-Host "FLAKY-RETRY: $f failed on its first run and is run again on its own"
+                Add-Content -LiteralPath test-output.txt -Value "FLAKY-RETRY: $f"
+              }
+              $failed = $false
+              Invoke-TestBatch 'retry' $retry
+              $verdict = if ($failed) { 'failed again' } else { 'passed on the retry' }
+              foreach ($f in $retry) {
+                $level = if ($failed) { 'error' } else { 'warning' }
+                Write-Host "::$level title=Flaky test retried::$f failed on its first run and $verdict"
+                if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "| flaky retry | shard ${{ matrix.shard }} | $f | $verdict |" }
+              }
+            }
+          }
+
+          # Keep the same artifact format for tools/test-shards.cjs --update.
+          ConvertTo-Json -InputObject $timings | Set-Content -LiteralPath test-file-times.json
+          if ($sampler) {
+            Stop-Job $sampler
+            Write-Host 'UTC,CPU%,freeMiB,node,edge,headlessRoots,services,rootPids,testWorkers'
+            Receive-Job $sampler
+            ./tools/sample-test-processes.ps1 -Once
+          }
+          if ($batchErrors.Count) { throw ($batchErrors -join '; ') }
+          if ($failed) { throw 'Tests failed' }
+          "Ran $count tests"
+          if (Test-Path -LiteralPath $env:MEGULIT_ROSLYN_CACHE -PathType Container) {
+            'compiled=true' >> $env:GITHUB_OUTPUT
+          }
+
+      - uses: actions/cache/save@v4
+        if: ${{ success() && steps.tests.outputs.compiled == 'true' && steps.roslyn.outputs.cache-hit != 'true' }}
+        with:
+          path: ${{ runner.temp }}/roslyn-fixtures
+          key: ${{ steps.roslyn.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: test-file-times-${{ matrix.shard }}
+          path: test-file-times.json
+          if-no-files-found: warn
+          retention-days: 14
+
