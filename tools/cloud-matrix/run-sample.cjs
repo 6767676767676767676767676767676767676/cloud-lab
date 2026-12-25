@@ -288,6 +288,14 @@ async function again(exe, begin) {
   if (!startTask(['up', APP])) return why('restart-unread', 'MeguLit did not start'); await sleep(6000);
   try { await begin(); } catch (e) { why('restart-unread', `${e.code || ''} ${e.detail || e.message}`); await shot('restart-stopped').catch(() => 0); }
 }
+/* Saves here, goes on two lines and loads: the saved line has to be MeguLit's at once. Where it never came to MeguLit it counts as a line missed, and the ones after it are looked at */
+async function loadAgain(p) {
+  p = await settle('', 2500); const saved = p.text; if (!body(p)) return unjudged('load'); for (const s of S.save || []) await step(s);
+  for (let i = 0; i < 2; i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); } if (p.text === saved || !p.text) return unjudged('load');
+  begun = 'load'; for (const s of S.load) await step(s); const until = Date.now() + 6000; do { p = await probe(); if (p.text === saved) break; await sleep(400); } while (Date.now() < until);
+  log('load', { saved, now: p.text }); if (p.text === saved) return firstLine(p); await shot('load-unread', { max: 1280 }); ((R.firsts ||= {}).load ||= []).push({ text: saved.slice(0, 40), good: false, unread: true });
+  for (let i = 0; i < 4 && !R.firsts.load.some(l => l.good); i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); if (p.text && p.text !== was) await firstLine(p); }
+}
 async function reachText() {
   for (const s of begun === 'restart' && S.stepsAgain || S.steps || []) await step(s);
   scans = 0; tried.length = 0; let last = '', seen = 0, gone = 0, still = 0, changed = 0;
@@ -524,7 +532,7 @@ function judge() {
 const EARLY = new Set(['dialog', 'hung', 'download', 'unpack', 'no-program', 'no-window', 'game-exited']);
 
 function finish() {
-  if (R.firsts) { R.starts = starts(R.firsts); if (R.firsts.restart?.length && R.starts.restart !== 1) why('not-learned', `after a restart from line ${R.starts.restart || 'none'}`); if (R.firsts.reopen?.length && R.starts.reopen !== 1) why('not-learned', `begun again from line ${R.starts.reopen || 'none'}`); }
+  if (R.firsts) { R.starts = starts(R.firsts); if (R.firsts.restart?.length && R.starts.restart !== 1) why('not-learned', `after a restart from line ${R.starts.restart || 'none'}`); if (R.firsts.reopen?.length && R.starts.reopen !== 1) why('not-learned', `begun again from line ${R.starts.reopen || 'none'}`); if (R.firsts.load?.length && R.starts.load !== 1) why('not-learned', `after loading from line ${R.starts.load || 'none'}`); }
   if (R.lines.length) judge();
   const down = clicks().filter(c => c.isolated).map(c => [Date.parse(c.at), c.x, c.y]); R.kept = free.filter(f => down.some(d => Math.abs(d[0] - f[0]) < 1500 && Math.abs(d[1] - f[1]) < 3 && Math.abs(d[2] - f[2]) < 3)).map(f => f.slice(1));
   R.verdict = !R.reasons.length ? 'pass' : R.reasons.every(r => r.code === 'log-open') ? 'unjudged' : R.lines.some(l => l.text) ? 'partial' : R.early ? 'not-run' : 'fail'; R.seconds = Math.round((Date.now() - started) / 1000); save();
@@ -579,7 +587,7 @@ function finish() {
       if (few) { if (turning === 1) await cdp('/reader/', STEADY, 5000).catch(() => 0); p = await turn(p, async () => (went = await advance(p)) ? nextLine(prev, 3500) : p); } else went = await advance(p); if (!went) throw new Stop('game-exited', 'while turning pages'); await sleep(500);
     }
     p = await settle('', 2500); for (let i = 0; i < 4 && [...p.text].filter(c => /[ぁ-んァ-ヶ一-龠]/.test(c)).length < 8 && !isChoice(p); i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); } // 「……」 is too little to see come and go
-    if (R.stuck && body(p) && p.text !== prev) R.stuck = false; /* a film, over by now */ say('log'); const up = await lineUp(p); if (!up && R.stuck) { R.stuck = false; log('stuck without a line: a title or a film'); } if (!WALK) { if (up) await backlog(p); else unjudged('log'); } /* RPG Maker has none */ p = await probe(); if (S.again) try { say('begin again'); begun = 'reopen'; for (const s of S.again) await step(s); p = await reachText(); } catch (e) { log('begin again', e.code || e.message); unjudged('begin again'); p = await probe(); } say('close MeguLit'); await leaveMeguLit(p);
+    if (R.stuck && body(p) && p.text !== prev) R.stuck = false; /* a film, over by now */ say('log'); const up = await lineUp(p); if (!up && R.stuck) { R.stuck = false; log('stuck without a line: a title or a film'); } if (!WALK) { if (up) await backlog(p); else unjudged('log'); } /* RPG Maker has none */ p = await probe(); if (S.load) try { say('load'); await loadAgain(p); p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } if (S.again) try { say('begin again'); begun = 'reopen'; for (const s of S.again) await step(s); p = await reachText(); } catch (e) { log('begin again', e.code || e.message); unjudged('begin again'); p = await probe(); } say('close MeguLit'); await leaveMeguLit(p);
     await again(exe, begin);
   } catch (e) { if (!(e instanceof Stop)) log(e.stack); why(e.code && e instanceof Stop ? e.code : 'harness', e.detail || e.message); await shot('stopped').catch(() => 0); R.early = EARLY.has(e.code) || /^megulit/.test(e.code) || !(e instanceof Stop);
     if (exe && ['no-window', 'game-exited', 'megulit-launch'].includes(e.code) && !R.lines.length) await alone(exe).catch(x => log('alone', x.message)); }
