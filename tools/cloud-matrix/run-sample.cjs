@@ -370,6 +370,9 @@ async function logAtChoice(p) {
   if (!ok) { await at(g, .5, .9, 'right'); for (let k = 0; k < 3 && !ok; k++) ok = await back(); }
   const t0 = Date.now(); C.since = []; for (let t = 0; t < 12000; t = Date.now() - t0) { await desk('grab', 'c1'); C.since.push([t, await same('c0', 'c1')]); if (C.since.length % 6 === 2) await shot('choice-back', { box: g.client, frame: 'c1' }); await sleep(400); } // how far from the picture before the log, moment by moment: MeguLit's letters come back on their own
   await shot('choice-after-log', { box: g.client }); C.after = look(await probe()); log('choice log', C);
+  /* the box hidden by a right click and put back by another: MeguLit's letters go and come with it */
+  await at(g, .5, .35, 'right'); log('box hide', new Date().toISOString()); await rest(); await sleep(700); await shot('box-hidden', { box: g.client }); await sleep(1800); await shot('box-hidden', { box: g.client });
+  await at(g, .5, .35, 'right'); log('box show', new Date().toISOString()); await rest(); const t1 = Date.now(); C.shown = []; for (let t = 0; t < 8000; t = Date.now() - t1) { await desk('grab', 'c1'); C.shown.push([t, await same('c0', 'c1')]); if (C.shown.length % 5 === 2) await shot('box-back', { box: g.client, frame: 'c1' }); await sleep(400); } log('box shown', C.shown);
 }
 async function choice(p) {
   if (S.choiceLog && !R.choiceLog) { await logAtChoice(p); p = await probe(); }
