@@ -637,7 +637,8 @@ function finish() {
 (async () => {
   let exe; deskStart(); await desk('minimize');
   try {
-    say('download'); const file = fetchSample(); say('unpack'); runtimes(); let setup = file; if (S.wizard === true) { setup = path.join(GAMES, 'setup.exe'); fs.mkdirSync(GAMES, { recursive: true }); fs.renameSync(file, setup); } else { exe = unpack(file); fs.rmSync(file, { force: true }); }
+    say('download'); const file = fetchSample(); if (process.env.CLOUD_TURNS === 'fetch') return finish(); // only to be kept for later runs
+    say('unpack'); runtimes(); let setup = file; if (S.wizard === true) { setup = path.join(GAMES, 'setup.exe'); fs.mkdirSync(GAMES, { recursive: true }); fs.renameSync(file, setup); } else { exe = unpack(file); fs.rmSync(file, { force: true }); }
     if (S.wizard) { say('setup'); exe = await wizard(setup); } softwareDrawing(exe);
     clock = Date.now(); arm(LIMIT);
     const many = /^opens-(\d+)(-bare)?$/.exec(process.env.CLOUD_TURNS || ''); if (many) arm(50 * 60000);
