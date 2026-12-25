@@ -389,15 +389,15 @@ async function turn(p, go) {
 /* The same pages turned once with MeguLit's picture and, on another machine, once with the game's own (learning mode off for the length of the turn):
    both judged by the same pictures of the screen, so that the two can be paired line by line */
 async function compareTurns(p, off) {
-  await cdp('/reader/', STEADY, 5000).catch(e => log('steady', e.message)); R.pairs = []; let prev = p.text, still = 0;
+  await cdp('/reader/', STEADY, 5000).catch(e => log('steady', e.message)); R.pairs = []; let prev = p.text, still = 0, known = [];
   for (let i = 0; i < 45 && R.pairs.filter(t => !t.same && t.gap !== null).length < 14 && still < 4 && left() > 3 * 60000; i++) {
     if (isChoice(p)) { await choice(p); p = await nextLine(prev, 3500); prev = p.text; continue; }
-    const g = await game(); if (!g) throw new Stop('game-exited', 'while turning pages'); const o = await origin(), was = (await PAGE.take()).pop()?.g || [];
+    const g = await game(); if (!g) throw new Stop('game-exited', 'while turning pages'); const o = await origin(); let was = (await PAGE.take()).pop()?.g || []; const placed = was.length > 0; if (placed) known = was; else if (off) was = known; // a line that came while MeguLit was off may have no letters on its page: a new page begins where the last one did
     if (off) { await front(g); await desk('key', VK.h, 'alt'); await sleep(1300); }
     const on = await watch(g, was, o, 0).catch(() => false); if (on) await sleep(150); await advance(p); let times = []; if (on) times = (await desk('watched')).times; else await sleep(WATCH);
     if (off) { await front(await game()); await desk('key', VK.h, 'alt'); await sleep(1300); }
     p = await nextLine(prev, 3500); if (!p.text || p.text === prev) { still++; continue; } still = 0; prev = p.text;
-    const now = (await PAGE.take()).pop()?.g || []; if (times.length < 2 || !now.length) continue; const set = turnOf.plan(was, now), f = await pictures(set, o, times), gap = set.same ? null : turnOf.gap(f), gone = set.same ? 0 : turnOf.emptied(f), T = { line: p.text.slice(0, 24), same: set.same, gap, gone: gone && Math.round(gone - times[0]), step: Math.round((times[times.length - 1] - times[0]) / (times.length - 1) * 10) / 10 };
+    const now = (await PAGE.take()).pop()?.g || []; if (times.length < 2 || !now.length && !(off && was.length)) continue; const set = placed && now.length ? turnOf.plan(was, now) : { same: false, old: was.slice(0, 12), fresh: (now.length ? now : was).slice(0, 3) }, f = await pictures(set, o, times), gap = set.same ? null : turnOf.gap(f), gone = set.same ? 0 : turnOf.emptied(f), T = { line: p.text.slice(0, 24), same: set.same, gap, gone: gone && Math.round(gone - times[0]), step: Math.round((times[times.length - 1] - times[0]) / (times.length - 1) * 10) / 10 };
     if (gap !== null && R.pairs.filter(x => x.shot).length < 14) { const k = times.findIndex(t => t >= gone + gap / 2); await desk('pick', Math.max(0, k), 'turn-now'); T.shot = await shot('pair', { frame: 'turn-now' }); }
     R.pairs.push(T); log('pair', T); save(); }
 }
