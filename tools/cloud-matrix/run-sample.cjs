@@ -360,7 +360,7 @@ async function logAtChoice(p) {
   const g = await game(), look = q => ({ text: q.text, cn: TRANSLATED(q.cn), items: optionsOf(q).map(e => e.t) }), rest = () => desk('move', g.client[0] + g.client[2] - 6, g.client[1] + g.client[3] - 6), same = (m, n) => desk('diff', m, n, ...g.client);
   for (let k = 0; k < 8 && !TRANSLATED(p.cn); k++) { await sleep(700); p = await probe(); } await rest(); await sleep(600); await desk('grab', 'c0'); const C = R.choiceLog = { before: look(p) }; await shot('choice-before-log', { box: g.client, frame: 'c0' });
   for (let k = 0; k < 3; k++) { await desk('wheel', 1); await sleep(300); } for (let k = 0; k < 8; k++) { await sleep(900); await desk('grab', 'c1'); C.opened = await same('c0', 'c1'); if (C.opened > .004) break; } if (C.opened <= .004) return;
-  await sleep(900); await shot('choice-log', { box: g.client }); const near = Math.max(.002, C.opened * .15), back = async () => { await rest(); await sleep(1300); await desk('grab', 'c1'); C.left = await same('c0', 'c1'); return C.left <= near; }; let ok = false;
+  await sleep(3000); await shot('choice-log', { box: g.client }); const near = Math.max(.002, C.opened * .15), back = async () => { await rest(); await sleep(1300); await desk('grab', 'c1'); C.left = await same('c0', 'c1'); return C.left <= near; }; let ok = false;
   for (let k = 0; k < 6 && !ok; k++) { await desk('grab', 'c2'); await desk('wheel', -1); ok = await back(); if (!ok && await same('c2', 'c1') < .001) break; }
   if (!ok) { await at(g, .5, .9, 'right'); for (let k = 0; k < 3 && !ok; k++) ok = await back(); }
   await shot('choice-after-log', { box: g.client }); C.after = look(await probe()); log('choice log', C);
