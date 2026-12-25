@@ -124,7 +124,7 @@ function fetchSample() {
   }
   if (!S.page && !S.itch && inParts(url, file)) { /* here already */ } else
   for (let i = 0; ; i++) try { curl(['-b', jar, '-c', jar, '-e', S.page || S.from || url, ...(i && !S.page ? ['-C', '-'] : []), '-o', file, url]); break; } catch (e) { // a broken connection goes on where it stopped
-    log('curl', e.status, String(e.stderr || '').trim().slice(0, 160)); if (i > 4 || ![18, 28, 52, 55, 56, 92].includes(e.status)) throw new Stop('download', 'curl ' + e.status); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000); if (S.page) { fs.rmSync(file, { force: true }); url = link(); } } // a page's link is good for one download: asked again it gives a web page
+    log('curl', e.status, String(e.stderr || '').trim().slice(0, 160)); if (i > 4 || ![18, 28, 52, 55, 56, 92].includes(e.status)) throw new Stop('download', 'curl ' + e.status); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000); if (S.page) { fs.rmSync(file, { force: true }); url = link(); } } // the site may have closed meanwhile: its page tells, the old link may give a web page in place of the file
   const h = crypto.createHash('sha256'), fd = fs.openSync(file, 'r'), b = Buffer.alloc(1 << 22); for (let k; (k = fs.readSync(fd, b, 0, b.length, null)) > 0;) h.update(b.subarray(0, k)); fs.closeSync(fd);
   R.file = { sha256: h.digest('hex'), size: fs.statSync(file).size }; log('file', R.file);
   if (S.sha256 && S.sha256 !== R.file.sha256) throw new Stop('download', 'the file is not the listed one any more');
