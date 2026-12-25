@@ -60,6 +60,7 @@ const optionsOf = p => { const c = p.extras.filter(e => /choice/.test(e.c) && e.
 async function origin() { const w = (await desk('wins')).find(x => x.title === 'MeguLit tools'); return w ? w.client : [0, 0, 0, 0]; }
 const median = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0;
 async function ink(frame, rects, o) { return rects.length ? desk('ink', frame, ...rects.flatMap(r => [r[0] + o[0], r[1] + o[1], r[2], r[3]])) : []; }
+const STUCK = fs.readFileSync(path.join(__dirname, 'guest', 'stuck.js'), 'utf8');
 const readerVisible = on => cdp('/reader/', `(document.documentElement.style.opacity=${on ? "''" : "'0'"},1)`, 5000).catch(() => 0);
 async function settle(prev, ms = 5000) { // the line on screen, once it stopped changing
   const end = Date.now() + ms; let a = await probe(), since = Date.now();
@@ -328,9 +329,9 @@ async function inspect(i, prev, again = 0) {
   if (!p.text) { L.bad = 'no line'; await shot(`line${i}-none`, { box: g.client }); return p; }
   await desk('move', g.client[0] + g.client[2] - 6, g.client[1] + 6); await sleep(250);
   for (let t = 0, q = p; ; t++) { L.cn = q.cn; if (TRANSLATED(q.cn) || t > 9) break; await sleep(600); q = await probe(); if (q.text !== p.text) break; } // the translation comes from the network
-  await overlaps('line' + i); await desk('grab', 'on'); await readerVisible(false); await sleep(350); await desk('grab', 'bare'); await readerVisible(true);
+  await overlaps('line' + i); await desk('grab', 'on'); try { L.state = JSON.parse(await cdp('/reader/', STUCK, 8000)); } catch (e) { L.state = String(e.message); } await desk('grab', 'later'); await readerVisible(false); await sleep(350); await desk('grab', 'bare'); await readerVisible(true);
   await shot(`line${i}-on`, { box: g.client, frame: 'on' }); await shot(`line${i}-reader-hidden`, { box: g.client, frame: 'bare' });
-  const [on, bare] = [await ink('on', p.rects, o), await ink('bare', p.rects, o)]; L.on = median(on); L.bare = median(bare);
+  const [on, bare] = [await ink('on', p.rects, o), await ink('bare', p.rects, o)]; L.on = median(on); L.bare = median(bare); if (!L.on) { await shot(`line${i}-later`, { box: g.client, frame: 'later' }); log('nothing drawn', i, median(await ink('later', p.rects, o)), L.state); }
   L.outside = p.rects.filter(r => r[2] <= 0 || r[0] + o[0] < g.client[0] - 4 || r[1] + o[1] < g.client[1] - 4 || r[0] + r[2] + o[0] > g.client[0] + g.client[2] + 4 || r[1] + r[3] + o[1] > g.client[1] + g.client[3] + 4).length;
   L.stale = p.extras.filter(e => /place-line/.test(e.c)).map(e => e.t.slice(0, 20)); L.box = p.rects[0]; L.ruby = p.ruby;
   if (again < 2 && grew(p, await probe(), at)) { R.lines.pop(); return inspect(i, prev, again + 1); } return p;
