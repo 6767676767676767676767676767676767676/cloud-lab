@@ -115,6 +115,8 @@ function inParts(url, file, parts = 4) {
 function fetchSample() {
   const dir = path.join(APP, '..', 'dl'); fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, id + (S.ext || '.bin')), jar = path.join(dir, 'jar'); let url = S.url;
+  const sum = f => { const h = crypto.createHash('sha256'), fd = fs.openSync(f, 'r'), b = Buffer.alloc(1 << 22); for (let k; (k = fs.readSync(fd, b, 0, b.length, null)) > 0;) h.update(b.subarray(0, k)); fs.closeSync(fd); return h.digest('hex'); };
+  if (S.sha256 && fs.existsSync('kept.bin') && sum('kept.bin') === S.sha256) { fs.renameSync('kept.bin', file); R.file = { sha256: S.sha256, size: fs.statSync(file).size, kept: true }; log('file', R.file); return file; }
   const link = () => { const m = new RegExp(S.link).exec(curl(['-b', jar, '-c', jar, S.page]).toString('utf8')); if (!m) throw new Stop('download', 'no link on the page'); return new URL(m[1].replace(/&amp;/g, '&'), S.page).href; }; if (S.page) url = link();
   if (S.itch) { // the store page's own free download: its token, then a link that lives a minute
     const h = curl(['-b', jar, '-c', jar, S.itch.page]).toString('utf8'), un = t => t.replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#0?39;/g, "'").replace(/&#43;/g, '+');
@@ -125,9 +127,9 @@ function fetchSample() {
   if (!S.page && !S.itch && inParts(url, file)) { /* here already */ } else
   for (let i = 0; ; i++) try { curl(['-b', jar, '-c', jar, '-e', S.page || S.from || url, ...(i && !S.page ? ['-C', '-'] : []), '-o', file, url]); break; } catch (e) { // a broken connection goes on where it stopped
     log('curl', e.status, String(e.stderr || '').trim().slice(0, 160)); if (i > 4 || ![18, 28, 52, 55, 56, 92].includes(e.status)) throw new Stop('download', 'curl ' + e.status); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000); if (S.page) { fs.rmSync(file, { force: true }); url = link(); } } // the site may have closed meanwhile: its page tells, the old link may give a web page in place of the file
-  const h = crypto.createHash('sha256'), fd = fs.openSync(file, 'r'), b = Buffer.alloc(1 << 22); for (let k; (k = fs.readSync(fd, b, 0, b.length, null)) > 0;) h.update(b.subarray(0, k)); fs.closeSync(fd);
-  R.file = { sha256: h.digest('hex'), size: fs.statSync(file).size }; log('file', R.file);
+  R.file = { sha256: sum(file), size: fs.statSync(file).size }; log('file', R.file);
   if (S.sha256 && S.sha256 !== R.file.sha256) throw new Stop('download', 'the file is not the listed one any more');
+  if (S.keep && S.sha256) fs.linkSync(file, 'fresh.bin'); // to be kept, see kept.cjs
   return file;
 }
 const seven = 'C:\\Program Files\\7-Zip\\7z.exe';

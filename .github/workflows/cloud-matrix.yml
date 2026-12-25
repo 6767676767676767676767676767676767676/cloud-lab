@@ -52,11 +52,33 @@ jobs:
         timeout-minutes: 20
         shell: powershell
         run: ./harness/tools/cloud-matrix/prepare-machine.ps1 -App app/MeguLit -OwnText:('${{ inputs.own_text }}' -eq 'true') -Fonts:('${{ inputs.fonts }}' -eq 'true')
+      - id: kept
+        shell: bash
+        env: { CLOUD_MATRIX_KEY: "${{ secrets.CLOUD_MATRIX_KEY }}", CLOUD_MATRIX_SAMPLES: "${{ secrets.CLOUD_MATRIX_SAMPLES }}" }
+        run: node harness/tools/cloud-matrix/kept.cjs key ${{ matrix.sample }} >> "$GITHUB_OUTPUT"
+      - id: have
+        if: steps.kept.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with: { path: sample.sealed, key: "${{ steps.kept.outputs.key }}" }
+      - if: steps.have.outputs.cache-hit == 'true'
+        shell: bash
+        env: { CLOUD_MATRIX_KEY: "${{ secrets.CLOUD_MATRIX_KEY }}" }
+        run: node harness/tools/cloud-matrix/kept.cjs open sample.sealed kept.bin && rm sample.sealed
       - name: Play
         shell: pwsh
         timeout-minutes: 80 # a slow official site may need most of an hour, playing never more than half
         env: { CLOUD_MATRIX_SAMPLES: "${{ secrets.CLOUD_MATRIX_SAMPLES }}", CLOUD_TURNS: "${{ inputs.turns }}" }
         run: node harness/tools/cloud-matrix/run-sample.cjs ${{ matrix.sample }} app/MeguLit result
+      - id: fresh
+        name: Encrypt the sample for the next run
+        if: always() && steps.kept.outputs.key != '' && steps.have.outputs.cache-hit != 'true'
+        shell: bash
+        env: { CLOUD_MATRIX_KEY: "${{ secrets.CLOUD_MATRIX_KEY }}" }
+        run: if [ -f fresh.bin ]; then node harness/tools/cloud-matrix/kept.cjs seal fresh.bin sample.sealed && echo made=1 >> "$GITHUB_OUTPUT"; fi
+      - if: always() && steps.fresh.outputs.made == '1'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with: { path: sample.sealed, key: "${{ steps.kept.outputs.key }}" }
       - name: Encrypt the result
         if: always()
         shell: pwsh
@@ -65,3 +87,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "result-${{ matrix.sample }}", path: "${{ matrix.sample }}.sealed", retention-days: 3, compression-level: 0 }
+  room: # the caches of a repository have 10 GB: programs put together long ago give way to the samples, they are put together again in minutes
+    name: 清理旧成品缓存
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { actions: write }
+    continue-on-error: true
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100&key=app-" --jq '.actions_caches[] | "\(.last_accessed_at) \(.id)"' | sort -r | tail -n +21 | cut -d' ' -f2 | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"; done
