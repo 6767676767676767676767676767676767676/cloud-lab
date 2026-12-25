@@ -502,15 +502,17 @@ async function sideBySide(p, exe) {
 }
 /* CLOUD_TURNS=black: does the game's picture go black for a moment while nobody touches it? Its right quarter, where no text is, 60 times a second:
    first with MeguLit, then the game started without it */
+const drawsWith = pid => [...new Set(['System32', 'SysWOW64'].flatMap(d => (cp.spawnSync('C:/Windows/' + d + '/tasklist.exe', ['/m', '/fi', 'PID eq ' + pid], { encoding: 'utf8', windowsHide: true, timeout: 20000 }).stdout || '').toLowerCase().match(/\b(d3d\d+|ddraw|opengl32|vulkan-1|dxgi)\.dll/g) || []))].sort();
+async function still(who, i = 0, ms = 6000) { // nobody touches the game: pictures much darker than the others, a few in a row at the most, are blinks. A longer run is the game's own fade
+  const g = await game(); if (!g) throw new Stop('game-exited', who); const [x, y, w, h] = g.client, T = { who, i, shot: await shot('black-' + who, { box: g.client, max: 800 }) };
+  if (await desk('watch', Math.round(x + w * .75), Math.round(y + h * .03), Math.round(w * .23), Math.round(h * .6), ms, 0)) {
+    const { times } = await desk('watched'), v = await desk('levels'), usual = median(v), dark = v.map((n, k) => n < usual * .3 ? k : -1).filter(k => k >= 0), runs = []; for (const k of dark) { const l = runs[runs.length - 1]; if (l && l[l.length - 1] === k - 1) l.push(k); else runs.push([k]); }
+    const blinks = runs.filter(l => l.length <= 4 && l[0] > 0 && l[l.length - 1] < v.length - 1); Object.assign(T, { frames: v.length, usual, low: Math.min(...v), at: blinks.map(l => Math.round(times[l[0]] - times[0])), long: runs.map(l => l.length).filter(n => n > 4), tooDark: usual < 8 || undefined });
+    if (blinks.length) { await desk('pick', blinks[0][0], 'dark'); T.dark = await shot('dark-' + who, { frame: 'dark' }); } }
+  if (!i) T.draws = drawsWith(g.pid); (R.black ||= []).push(T); log('black', T); save(); return T;
+}
 async function blackFrames(p, exe) {
-  R.black = []; const look = async who => {
-    for (let i = 0; i < 4; i++) {
-      await sleep(3000); const g = await game(); if (!g) throw new Stop('game-exited', who); const [x, y, w, h] = g.client; const T = { who, i, shot: await shot('black-' + who, { box: g.client, max: 800 }) };
-      if (await desk('watch', Math.round(x + w * .75), Math.round(y + h * .03), Math.round(w * .23), Math.round(h * .6), 6000, 0)) {
-        const { times } = await desk('watched'), v = await desk('levels'), usual = median(v), dark = v.map((n, k) => n < usual * .3 ? k : -1).filter(k => k >= 0); Object.assign(T, { frames: v.length, usual, low: Math.min(...v), at: dark.map(k => Math.round(times[k] - times[0])) });
-        if (dark.length) { await desk('pick', dark[0], 'dark'); T.dark = await shot('dark-' + who, { frame: 'dark' }); } }
-      R.black.push(T); log('black', T); save(); if (who === 'megulit') { await advance(p); p = await nextLine(p.text, 3500); } else await at(g, .5, .35);
-    } };
+  const look = async who => { for (let i = 0; i < 4; i++) { await sleep(3000); const g = await game(); await still(who, i); if (who === 'megulit') { await advance(p); p = await nextLine(p.text, 3500); } else await at(g, .5, .35); } };
   await look('megulit'); say('without MeguLit'); begun = 'alone'; clock = Date.now(); arm(LIMIT);
   cp.spawnSync('taskkill', ['/F', '/T', '/IM', 'MeguLit.exe'], { windowsHide: true }); if (!await stopGame()) throw new Stop('restart-unread', 'the game would not close');
   const [run, args] = S.locale !== false && x86(exe) ? localeHelper() : [exe, null]; stages.push([begun, Date.now()]); cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('alone', e.message)).unref();
@@ -709,6 +711,7 @@ function finish() {
       prev = p.text; await advance(p); await sleep(900);
     }
     if (process.env.CLOUD_TURNS) { say('turns ' + process.env.CLOUD_TURNS); await compareTurns(await settle(prev, 3500), process.env.CLOUD_TURNS === 'off'); return finish(); }
+    if (!process.env.CLOUD_TURNS) { await settle(prev, 3500); await sleep(1500); const T = [await still('megulit'), await still('megulit', 1)], n = T.flatMap(t => t.at || []).length; if (n > 1) why('game-black', `${n} times in 12 seconds`); else if (T.every(t => !t.at || t.tooDark)) unjudged('black pictures'); }
     say('steady'); p = await steady(await settle(prev, 3500)); prev = p.text; if (!isChoice(p)) await advance(p);
     say('pages'); let stuck = 0, turning = 0;
     for (let i = 0; i < (S.pages || 40) && left() > 2.5 * 60000; i++) {
