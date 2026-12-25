@@ -282,8 +282,10 @@ async function firstLine(p) {
 /* What was learned has to be there at once the next time: back to the title and into the story again (only where the sample says how), then the game and MeguLit both started anew with the same data */
 async function again(exe, begin) {
   R.lastWindow = R.window; begun = 'restart'; say('start again'); clock = Date.now(); arm(LIMIT);
+  for (const w of (await desk('wins')).filter(w => inside(w.path))) cp.spawnSync('taskkill', ['/F', '/T', '/PID', String(w.pid)], { windowsHide: true }); // some games keep their path from Get-Process
   cp.spawnSync('powershell', ['-NoProfile', '-Command', "$at = $env:GAMES_AT.Split('|'); Get-Process | Where-Object { $p = $_.Path; $p -and ($at | Where-Object { $p.StartsWith($_ + '\\', 'OrdinalIgnoreCase') }) } | Stop-Process -Force"], { env: { ...process.env, GAMES_AT: roots.join('|') } });
-  await sleep(4000); if (!startTask(['up', APP])) return why('restart-unread', 'MeguLit did not start'); await sleep(6000);
+  await sleep(4000); if ((await desk('wins')).some(w => inside(w.path))) return why('restart-unread', 'the game would not close');
+  if (!startTask(['up', APP])) return why('restart-unread', 'MeguLit did not start'); await sleep(6000);
   try { await begin(); } catch (e) { why('restart-unread', `${e.code || ''} ${e.detail || e.message}`); await shot('restart-stopped').catch(() => 0); }
 }
 async function reachText() {
