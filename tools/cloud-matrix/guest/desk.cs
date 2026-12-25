@@ -88,11 +88,16 @@ static class Desk {
   }
   static void Watch(int ms, IntPtr w) {
     var clock = System.Diagnostics.Stopwatch.StartNew(); double start = Now(), next = 0; string was = null;
-    using (var b = new Bitmap(Part.Width, Part.Height, PixelFormat.Format24bppRgb)) using (var g = Graphics.FromImage(b)) while (clock.ElapsedMilliseconds < ms) {
-      try { g.CopyFromScreen(Part.X, Part.Y, 0, 0, b.Size); Times.Add(Math.Round(start + clock.Elapsed.TotalMilliseconds, 1)); Seen.Add(Grey(b, 0, 0, b.Width, b.Height)); } catch (Win32Exception) { }
+    /* a picture already waits for the screen to change: turning it grey in between misses every other one, so another thread does that */
+    var raw = new System.Collections.Concurrent.BlockingCollection<Bitmap>(); var free = new System.Collections.Concurrent.ConcurrentBag<Bitmap>(); for (int i = 0; i < 12; i++) free.Add(new Bitmap(Part.Width, Part.Height, PixelFormat.Format24bppRgb));
+    var grey = new Thread(() => { foreach (var x in raw.GetConsumingEnumerable()) { Seen.Add(Grey(x, 0, 0, x.Width, x.Height)); free.Add(x); } }) { IsBackground = true }; grey.Start();
+    while (clock.ElapsedMilliseconds < ms) {
+      Bitmap b; if (!free.TryTake(out b)) b = new Bitmap(Part.Width, Part.Height, PixelFormat.Format24bppRgb);
+      try { using (var g = Graphics.FromImage(b)) g.CopyFromScreen(Part.X, Part.Y, 0, 0, b.Size); Times.Add(Math.Round(start + clock.Elapsed.TotalMilliseconds, 1)); raw.Add(b); } catch (Win32Exception) { free.Add(b); }
       if (w != IntPtr.Zero) { RECT r; bool up = IsWindowVisible(w) && GetWindowRect(w, out r); GetWindowRect(w, out r); var shape = Region(w); string s = up + "," + r.L + "," + r.T + "," + (shape == null ? "" : string.Join(",", shape)); if (s != was) { was = s; Shapes.Add(new object[] { Math.Round(start + clock.Elapsed.TotalMilliseconds, 1), up, r.L, r.T, shape }); } }
-      next = Math.Max(next + 1000.0 / 60, clock.Elapsed.TotalMilliseconds - 8); int rest = (int)(next - clock.Elapsed.TotalMilliseconds); if (rest > 0) Thread.Sleep(rest);
+      next = Math.Max(next + 1000.0 / 60, clock.Elapsed.TotalMilliseconds - 8); int rest = (int)(next - clock.Elapsed.TotalMilliseconds) - 6; if (rest > 0) Thread.Sleep(rest);
     }
+    raw.CompleteAdding(); grey.Join(); Bitmap y; while (free.TryTake(out y)) y.Dispose();
   }
   /* the same letter, brighter or darker, on a background that moves: correlation of the two patches */
   static double Like(byte[] a, byte[] b, Rectangle r, out double spread) {
