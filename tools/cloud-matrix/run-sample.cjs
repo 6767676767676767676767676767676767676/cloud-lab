@@ -453,6 +453,18 @@ async function sideBySide(p, exe) {
     const { times } = await desk('watched'); if (times.length > 1) { m.pair.game = await look(m, times, g.client, 'game'); log('without', m.pair); save(); } m = null;
   }
 }
+/* Opened again and again, with MeguLit or without it: how often does the game stop answering? The sample's first steps up to its first click, then twenty seconds */
+async function opens(exe, times, start) {
+  const cpu = require('node:os').cpus(); R.opens = { cpu: cpu[0]?.model.trim(), cores: cpu.length, runs: [] }; let kept = false; fs.mkdirSync(path.join(OUT, 'hang'), { recursive: true });
+  const look = (pid, file) => { const r = cp.spawnSync(path.join(__dirname, 'guest', 'hang.exe'), ['now', String(pid), ...(file ? [path.join(OUT, 'hang', file)] : [])], { encoding: 'utf8', windowsHide: true, timeout: 60000 }); try { return JSON.parse(r.stdout); } catch { return { error: String(r.stderr || r.stdout || r.error).slice(0, 200) }; } };
+  for (let i = 1; i <= times; i++) {
+    say('open ' + i); const T = { i }; R.opens.runs.push(T); start().catch(e => { T.start = String(e.detail || e.message).slice(0, 200); });
+    let g = null; for (let t = 0; t < 120 && !g; t++) { await sleep(500); if (t % 4 === 3) await dialogs(); g = await game(); } if (!g) { T.state = 'no window'; await stopGame(); continue; }
+    for (const s of S.steps) { await step(s); if (s[0] === 'c') break; } await sleep(20000); g = await game() || (await desk('wins')).find(w => inside(w.path)); if (!g) { T.state = 'gone'; T.crash = crashes(); await stopGame(); continue; }
+    Object.assign(T, look(g.pid)); T.state = T.hung ? 'hung' : 'answers'; if (T.hung) { look(g.pid, `open-${i}-hung-1.dmp`); await sleep(5000); T.still = look(g.pid, `open-${i}-hung-2.dmp`).hung; } else if (!kept) { kept = true; look(g.pid, `open-${i}-fine.dmp`); }
+    await shot('open-' + i, { max: 800 }); log('open', T); save(); await stopGame();
+  }
+}
 async function steady(p) {
   await cdp('/reader/', STEADY, 5000).catch(e => log('steady', e.message)); let prev = p.text, turned = 0;
   for (let i = 0; i < 14 && turned < 10 && left() > 4 * 60000; i++) { if (isChoice(p)) break; let went = false; const q = await turn(p, async () => (went = await advance(p)) ? nextLine(prev, 3500) : p); if (!went) break; p = q; read.add(p.text); if (p.text && p.text !== prev) { turned++; prev = p.text; missed = 0; } else missed++; }
@@ -591,12 +603,15 @@ function finish() {
     say('download'); const file = fetchSample(); say('unpack'); runtimes(); let setup = file; if (S.wizard === true) { setup = path.join(GAMES, 'setup.exe'); fs.mkdirSync(GAMES, { recursive: true }); fs.renameSync(file, setup); } else { exe = unpack(file); fs.rmSync(file, { force: true }); }
     if (S.wizard) { say('setup'); exe = await wizard(setup); } softwareDrawing(exe);
     clock = Date.now(); arm(LIMIT);
+    const many = /^opens-(\d+)(-bare)?$/.exec(process.env.CLOUD_TURNS || ''); if (many) arm(50 * 60000);
+    if (many?.[2]) { const [run, args] = S.locale !== false && x86(exe) ? japanese() : [exe, null]; await opens(exe, +many[1], async () => { cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('open', e.message)).unref(); }); return finish(); }
     say('megulit'); if (!startTask(['up', APP])) throw new Stop('megulit-start', 'no debugging port'); await sleep(5000);
     const title = path.basename(path.dirname(exe)); const saved = await call('save_game', { title, executable: exe, titleAuto: true }); await sleep(4000);
     const home = JSON.parse(String(await svc('home', {}))); const rec = home.games?.find(g => g.id === saved.id); R.found = rec && { engine: rec.engine, title: rec.title }; log('library', rec || 'not listed'); await shot('library', { max: 1280 });
     await call('launch_display_save', { id: saved.id, display: 'embed' }).catch(e => log('display', e.detail));
     // The machine's code page is Western: a 32-bit game starts through the Japanese locale helper, the switch a player has in the library
     if (S.locale !== false && x86(exe)) await call('game_locale_mode', { id: saved.id, japanese: true });
+    if (many) { await opens(exe, +many[1], async () => { await call('launch_prepare', { id: saved.id, mode: 'learn' }); await call('launch', { id: saved.id, mode: 'learn' }); }); return finish(); }
     const watch = cp.spawn(path.join(__dirname, 'guest', 'hang.exe'), [path.join(OUT, 'hang'), ...roots], { stdio: 'ignore', windowsHide: true }); watch.on('error', e => log('hang', e.message)); watch.unref(); // a game that stops answering leaves a dump
     const begin = async () => {
       stages.push([begun, Date.now()]); say('launch'); await call('launch_prepare', { id: saved.id, mode: 'learn' }); 

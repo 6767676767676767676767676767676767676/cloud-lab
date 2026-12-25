@@ -12,7 +12,14 @@ static class Hang {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int f, StringBuilder s, ref int n);
   [DllImport("dbghelp.dll", SetLastError = true)] static extern bool MiniDumpWriteDump(IntPtr p, uint pid, IntPtr file, uint type, IntPtr e, IntPtr u, IntPtr c);
   static string PathOf(uint pid) { var h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return ""; int n = 1024; var s = new StringBuilder(n); QueryFullProcessImageName(h, 0, s, ref n); CloseHandle(h); return s.ToString(); }
+  static int Now(uint pid, string file) { // now PID [DUMP]: does it answer, how many threads, and a dump of it as it is
+    bool hung = false; EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h) && IsHungAppWindow(h)) hung = true; return true; }, IntPtr.Zero);
+    int threads = System.Diagnostics.Process.GetProcessById((int)pid).Threads.Count; bool ok = true;
+    if (file != null) { var h = OpenProcess(0x1F0FFF, false, pid); using (var f = new FileStream(file, FileMode.Create)) ok = h != IntPtr.Zero && MiniDumpWriteDump(h, pid, f.SafeFileHandle.DangerousGetHandle(), 0x1021, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); CloseHandle(h); }
+    Console.WriteLine("{\"hung\":" + (hung ? "true" : "false") + ",\"threads\":" + threads + ",\"dump\":" + (ok ? "true" : "false") + "}"); return 0;
+  }
   static void Main(string[] a) {
+    if (a[0] == "now") { Now(uint.Parse(a[1]), a.Length > 2 ? a[2] : null); return; }
     var since = new Dictionary<uint, DateTime>(); var done = new HashSet<uint>(); int k = 0;
     while (k < 6) {
       Thread.Sleep(2000); var hung = new HashSet<uint>();
