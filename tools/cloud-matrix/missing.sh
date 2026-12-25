@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # missing.sh <plan.sh output>: what of this commit is not kept yet. What another run is compiling right now is waited for, not compiled twice.
 set -euo pipefail
-. "$1"; names='hook32 hook64 dlls bridge desktop'; api="repos/$GITHUB_REPOSITORY/actions"
+. "$1"; names='hook32 hook64 dlls bridge desktop dump'; api="repos/$GITHUB_REPOSITORY/actions"
 kept() { gh api --paginate "$api/caches?per_page=100" --jq ".actions_caches[] | select(.ref == \"refs/heads/main\" or .ref == \"$GITHUB_REF\") | .key" > kept.txt; }
 has() { grep -qxF "$1" kept.txt; }
 for ((i = 0; i < 100; i++)); do
@@ -16,4 +16,4 @@ for ((i = 0; i < 100; i++)); do
 done
 echo 'made=false'; echo "parts=$(printf '%s\n' "${out[@]}" | jq -Rnc '[inputs | select(. != "")]')"
 echo "keys=$(for n in $names; do echo "$n ${!n}"; done | jq -Rnc '[inputs / " " | {(.[0]): .[1]}] | add')"
-echo "labels=$(for n in $names; do echo "$n ${!n}"; done | jq -Rnc --argjson w '{"hook32":"32 位钩子","hook64":"64 位钩子","dlls":"其余原生程序","bridge":"HookBridge 和脚本引擎","desktop":"主程序"}' '[inputs / " " | {(.[0]): ($w[.[0]] + " " + .[1][0:(.[0] | length) + 9])}] | add')"
+echo "labels=$(for n in $names; do echo "$n ${!n}"; done | jq -Rnc --argjson w '{"hook32":"32 位钩子","hook64":"64 位钩子","dlls":"其余原生程序","bridge":"HookBridge 和脚本引擎","desktop":"主程序","dump":"运行时抓取"}' '[inputs / " " | {(.[0]): ($w[.[0]] + " " + .[1][0:(.[0] | length) + 9])}] | add')"

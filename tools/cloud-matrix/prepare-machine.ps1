@@ -46,7 +46,8 @@ Step "sound devices: $(@(Get-CimInstance Win32_SoundDevice).Count)"
 
 Step 'MeguLit runtime packs'
 $packs = (Get-Content (Join-Path $App 'setup\runtime.json') -Raw -Encoding UTF8 | ConvertFrom-Json).packs
-foreach ($id in 'base', 'reading', 'archives', 'runtime-dump') {
+if (-not (Test-Path "$App\runtime\runtime-dump\pack.json")) { throw 'runtime-dump was not built with this app' } # from its own sources, not the published pack
+foreach ($id in 'base', 'reading', 'archives') {
   $k = $packs.$id; $zip = Get-Checked $k.urls[0] $k.sha256 "$id.zip"
   $to = if ($k.dest) { Join-Path $App $k.dest } else { $App }
   New-Item -ItemType Directory -Force $to | Out-Null

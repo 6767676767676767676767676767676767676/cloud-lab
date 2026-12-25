@@ -50,7 +50,7 @@ jobs:
         if: matrix.part == 'desktop' || matrix.part == 'bridge'
         with: { workspaces: "${{ matrix.part == 'desktop' && 'src/desktop' || 'src/engine' }}", shared-key: "${{ matrix.part }}", cache-on-failure: false }
       - shell: pwsh
-        run: ./harness/tools/cloud-matrix/build.ps1 -Source src -Part ${{ matrix.part }} -Out parts/${{ matrix.part }}
+        run: if ('${{ matrix.part }}' -eq 'dump') { ./harness/tools/cloud-matrix/build-dump.ps1 -Source src -Out parts/dump } else { ./harness/tools/cloud-matrix/build.ps1 -Source src -Part ${{ matrix.part }} -Out parts/${{ matrix.part }} }
       - uses: actions/cache/save@v4
         with: { path: "parts/${{ matrix.part }}", key: "${{ fromJSON(needs.plan.outputs.keys)[matrix.part] }}", enableCrossOsArchive: true }
   app:
@@ -79,7 +79,10 @@ jobs:
       - { uses: actions/cache/restore@v4, with: { path: parts/dlls, key: "${{ fromJSON(needs.plan.outputs.keys).dlls }}", fail-on-cache-miss: true, enableCrossOsArchive: true } }
       - { uses: actions/cache/restore@v4, with: { path: parts/bridge, key: "${{ fromJSON(needs.plan.outputs.keys).bridge }}", fail-on-cache-miss: true, enableCrossOsArchive: true } }
       - { uses: actions/cache/restore@v4, with: { path: parts/desktop, key: "${{ fromJSON(needs.plan.outputs.keys).desktop }}", fail-on-cache-miss: true, enableCrossOsArchive: true } }
+      - { uses: actions/cache/restore@v4, with: { path: parts/dump, key: "${{ fromJSON(needs.plan.outputs.keys).dump }}", fail-on-cache-miss: true, enableCrossOsArchive: true } }
       - shell: pwsh
-        run: ./harness/tools/cloud-matrix/build.ps1 -Source src -Parts parts -Out app
+        run: |
+          ./harness/tools/cloud-matrix/build.ps1 -Source src -Parts parts -Out app
+          ./harness/tools/cloud-matrix/build-dump.ps1 -Source src -App app/MeguLit
       - uses: actions/cache/save@v4
         with: { path: app, key: "${{ needs.plan.outputs.app }}", enableCrossOsArchive: true }

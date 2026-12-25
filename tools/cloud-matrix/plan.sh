@@ -17,4 +17,6 @@ key hook64 "$common|native/(megulithook|mages|shared)/"
 key dlls "$common|native/[^/]+/|native/vsx86\.cmd" 'native/(megulithook|mages|macos|text-detect|text-erase)/'
 key bridge "$common|native/[^/]+$|engine/|services/original-engines/.*\.json|tools/build-(reader-bridge|tray-icon)\.ps1"
 key desktop "$common|desktop/|web/.*\.html$|web/fonts/|tools/build-tray-icon\.ps1"
-echo "app=app-$sha-$own"
+dump=$( (sha256sum < "$HARNESS/build-dump.ps1"; git ls-tree -r "$sha" | cut -d' ' -f3- | grep -E "	(native/runtimedump/|native/shared/)") | sha256sum | cut -c1-40)
+echo "dump=dump-$dump"
+echo "app=app-$sha-$own-${dump:0:8}"
