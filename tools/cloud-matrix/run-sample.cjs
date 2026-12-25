@@ -460,7 +460,7 @@ async function opens(exe, times, start) {
   for (let i = 1; i <= times; i++) {
     say('open ' + i); const T = { i }; R.opens.runs.push(T); start().catch(e => { T.start = String(e.detail || e.message).slice(0, 200); });
     let g = null; for (let t = 0; t < 120 && !g; t++) { await sleep(500); if (t % 4 === 3) await dialogs(); g = await game(); } if (!g) { T.state = 'no window'; await stopGame(); continue; }
-    for (const s of S.steps) { await step(s); if (s[0] === 'c') break; } await sleep(20000); g = await game() || (await desk('wins')).find(w => inside(w.path)); if (!g) { T.state = 'gone'; T.crash = crashes(); await stopGame(); continue; }
+    for (const s of S.steps || []) { await step(s); if (s[0] === 'c') break; } await sleep(20000); g = await game() || (await desk('wins')).find(w => inside(w.path)); if (!g) { T.state = 'gone'; T.crash = crashes(); await stopGame(); continue; }
     Object.assign(T, look(g.pid)); T.state = T.hung ? 'hung' : 'answers'; if (T.hung) { look(g.pid, `open-${i}-hung-1.dmp`); await sleep(5000); T.still = look(g.pid, `open-${i}-hung-2.dmp`).hung; } else if (!kept) { kept = true; look(g.pid, `open-${i}-fine.dmp`); }
     await shot('open-' + i, { max: 800 }); log('open', T); save(); await stopGame();
   }
