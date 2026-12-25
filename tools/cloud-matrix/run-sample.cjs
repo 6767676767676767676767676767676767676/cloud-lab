@@ -41,7 +41,7 @@ function alive() { try { return cp.execFileSync('powershell', ['-NoProfile', '-C
 async function front(g) { if (!g.fg) await desk('front', g.hwnd); }
 async function at(g, fx, fy, button) { await front(g); await desk('click', Math.round(g.client[0] + g.client[2] * fx), Math.round(g.client[1] + g.client[3] * fy), button || 'left', S.press || 70); } // press: a game that looks at the mouse only a few times a second here
 const turnOf = require('./guest/turn.cjs'), turnLog = require('./guest/turnlog.cjs'), { starts } = require('./guest/firsts.cjs');
-const VK = { enter: 0x0D, esc: 0x1B, space: 0x20, ctrl: 0x11, down: 0x28, up: 0x26, left: 0x25, right: 0x27, z: 0x5A, x: 0x58, h: 0x48, f1: 0x70, f2: 0x71, f3: 0x72, f4: 0x73, f5: 0x74, f6: 0x75, f7: 0x76, f8: 0x77, f9: 0x78, f12: 0x7B, home: 0x24 };
+const VK = { enter: 0x0D, esc: 0x1B, space: 0x20, ctrl: 0x11, down: 0x28, up: 0x26, left: 0x25, right: 0x27, z: 0x5A, x: 0x58, h: 0x48, f1: 0x70, f2: 0x71, f3: 0x72, f4: 0x73, f5: 0x74, f6: 0x75, f7: 0x76, f8: 0x77, f9: 0x78, f12: 0x7B, home: 0x24 }; for (const c of 'abcdefghijklmnopqrstuvwxyz') VK[c] = c.toUpperCase().charCodeAt(0);
 
 const MENU = /Ren'Py|Unity/.test(S.engine); // a right click opens the save menu there: never sent, the log is left by turning the wheel back
 
@@ -244,7 +244,7 @@ async function alone(exe) {
 async function step(line) { // the sample's own way to the dialogue: "c .5 .6" click, "r" right click, "k enter", "h ctrl 3" hold, "w 5" wait
   const [k, a, b] = line.trim().split(/\s+/), g = await game(); log('step', line, await desk('pointer'));
   if (k === 'w') await sleep(a * 1000); else if (!g) return;
-  else if (k === 'c') await at(g, +a, +b); else if (k === 'r') await at(g, +a || .5, +b || .5, 'right');
+  else if (k === 'm') { await front(g); await desk('move', Math.round(g.client[0] + g.client[2] * a), Math.round(g.client[1] + g.client[3] * b)); } else if (k === 'c') await at(g, +a, +b); else if (k === 'r') await at(g, +a || .5, +b || .5, 'right');
   else if (k === 'k') { await front(g); await desk('key', VK[a]); } else if (k === 'h') { await front(g); await desk('hold', VK[a], b * 1000); }
   if (k !== 'w') { await sleep(1200); log('pointer', await desk('pointer')); }
   await shot('step-' + k, { max: 800 });
@@ -612,6 +612,7 @@ function finish() {
       if (!(e instanceof Stop) || !['no-window', 'game-exited', 'megulit-launch'].includes(e.code) || alive() || left() < 8 * 60000) throw e;
       R.firstStart = { code: e.code, detail: String(e.detail || '').slice(0, 300), crash: crashes() }; log('first start', R.firstStart); await shot('first-start', { max: 1280 }); await sleep(8000); return begin();
     });
+    if (process.env.CLOUD_TURNS === 'survey') { say('survey'); await advance(p); await sleep(3000); for (const s of S.survey || []) await step(s); return finish(); }
     if (process.env.CLOUD_TURNS === 'alone') { say('both'); await sideBySide(p, exe); return finish(); }
     if (S.loadFirst && S.load) try { say('load'); const b = begun; await loadAgain(p); begun = b; p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } // options or a fight come soon: saved on the first lines
     say('lines'); let prev = '', back = 0; const met = new Map();
