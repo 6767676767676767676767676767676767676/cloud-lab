@@ -384,7 +384,10 @@ async function logAtChoice(p) {
 }
 async function choice(p) {
   if (S.choiceLog && !R.choiceLog) { await logAtChoice(p); p = await probe(); }
-  const g = await game(), o = await origin(); let s = await probe(); for (let k = 0; k < 10 && !(s.options.length && s.options.every(q => TRANSLATED(q.cn))); k++) { await sleep(600); s = await probe(); } /* the options' translations come later */ if (isChoice(s)) p = s; const c = optionsOf(p); await overlaps('choice'); await shot('choice', { box: g.client });
+  const g = await game(), o = await origin(); let s = await probe(); for (let k = 0; k < 10 && !(s.options.length && s.options.every(q => TRANSLATED(q.cn))); k++) { await sleep(600); s = await probe(); } /* the options' translations come later */ if (isChoice(s)) p = s;
+  if (!R.choices.length && isChoice(s)) { // the player thinks for a while: what was drawn has to stay
+    const H = []; for (let k = 0; k < 20; k++) { await sleep(500); s = await probe(); H.push([s.options.length, s.options.filter(q => TRANSLATED(q.cn)).length, s.options.filter(q => q.ruby).length]); } R.choiceHold = H; log('options over ten seconds [there, translated, with readings]', H); if (isChoice(s)) p = s; }
+  const c = optionsOf(p); await overlaps('choice'); await shot('choice', { box: g.client });
   await readerVisible(false); await sleep(350); await shot('choice-reader-hidden', { box: g.client }); await readerVisible(true);
   const C = { items: c.map(e => e.t), options: p.options, cls: p.cls, cn: p.cn }; log('options', p.options); R.choices.push(C); if (!c.length) return;
   const r = c[0].r[c[0].r.length >> 1]; await desk('click', r[0] + o[0] + (r[2] >> 1), r[1] + o[1] + (r[3] >> 1)); await sleep(1800); const q = await probe(); C.taken = !isChoice(q); await shot('choice-after', { box: g.client });
