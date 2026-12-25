@@ -13,6 +13,7 @@ on:
       tag: { description: "Filled in by the local tool to find its own run", required: false, default: "" }
 permissions:
   contents: read
+  actions: read # what other runs are compiling
 # Results and the sample list are private: logs carry sample numbers only, results leave encrypted.
 jobs:
   build: # nothing to do for a commit that is built already

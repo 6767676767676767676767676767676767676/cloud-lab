@@ -11,7 +11,7 @@ else echo "::error::not a branch of ilynthn/MeguLit, or a commit on one"; exit 1
 own=$(sha256sum "$HARNESS/build.ps1" | cut -c1-16)
 key() { local part=$1 want=$2 not=${3:-^$}; echo "$part=$part-$( (echo "$own"; git ls-tree -r "$sha" | cut -d' ' -f3- | grep -E "	($want)" | grep -vE "	($not)") | sha256sum | cut -c1-40)"; }
 common='tools/(Build|build-env)\.ps1|Build\.ps1|native/native-builds\.json'
-echo "sha=$sha"
+echo "sha=$sha"; echo "short=${sha:0:8}"
 key hook32 "$common|native/(megulithook|mages|shared)/"
 key hook64 "$common|native/(megulithook|mages|shared)/"
 key dlls "$common|native/[^/]+/|native/vsx86\.cmd" 'native/(megulithook|mages|macos|text-detect|text-erase)/'

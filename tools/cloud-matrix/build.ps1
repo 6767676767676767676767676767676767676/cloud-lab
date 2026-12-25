@@ -35,10 +35,10 @@ if ($Part) {
   foreach ($b in $builds) { $b.selftests = @() }
   [IO.File]::WriteAllText($list, (ConvertTo-Json @($builds) -Depth 9))
   if ($Part -like 'hook*') { # one bitness a machine
-    $f = "$Source\native\megulithook\build.cmd"; $t = $bytes.GetString([IO.File]::ReadAllBytes($f)); $bits = $Part.Substring(4); $other = if ($bits -eq '32') { 'x64' } else { 'x86' }
-    $u = ($t -replace "(?m)^cmd /c `"%~dp0build-$other\.cmd`"[^\r\n]*", 'rem') -replace 'in \(32 64\)', "in ($bits)"
-    if ($u.Length -ge $t.Length) { throw 'native/megulithook/build.cmd no longer has the two bitnesses this splits' }
-    [IO.File]::WriteAllText($f, $u, $bytes)
+    $dir = "$Source\native\megulithook"
+    function Edit([string]$f, [string]$from, [string]$to) { $t = $bytes.GetString([IO.File]::ReadAllBytes($f)); $u = $t -replace $from, $to; if ($u -ceq $t) { throw "$f is no longer what this splits" }; [IO.File]::WriteAllText($f, $u, $bytes) }
+    $bits = $Part.Substring(4); Edit "$dir\build.cmd" 'in \(32 64\)' "in ($bits)"
+    if ($bits -eq '32') { Edit "$dir\build.cmd" '(?m)^cmd /c "%~dp0build-x64\.cmd"[^\r\n]*' 'rem' } else { Edit "$dir\build-x86.cmd" '(?m)^cmake -S ' "exit /b 0`r`ncmake -S " } # the 64-bit build needs headers that only the 32-bit script puts in place
   }
   # Build.ps1 runs its sections one after another; a part keeps its own ones. A section that cannot be found stops the build.
   $script = if (Test-Path "$Source\tools\Build.ps1") { "$Source\tools\Build.ps1" } else { "$Source\Build.ps1" } # the root before #2693

@@ -11,34 +11,27 @@ on:
     outputs: { sha: { value: "${{ jobs.plan.outputs.sha }}" }, app: { value: "${{ jobs.plan.outputs.app }}" } }
 permissions:
   contents: read
+  actions: read
 # A commit is put together once and kept under its number; a part is compiled once for its sources, whatever the commit.
 jobs:
   plan:
     name: 查缓存
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs: { sha: "${{ steps.plan.outputs.sha }}", app: "${{ steps.plan.outputs.app }}", made: "${{ steps.app.outputs.cache-hit }}", parts: "${{ steps.missing.outputs.parts }}", keys: "${{ steps.missing.outputs.keys }}" }
+    timeout-minutes: 30
+    outputs: { sha: "${{ steps.plan.outputs.sha }}", short: "${{ steps.plan.outputs.short }}", app: "${{ steps.plan.outputs.app }}", made: "${{ steps.missing.outputs.made }}", labels: "${{ steps.missing.outputs.labels }}", parts: "${{ steps.missing.outputs.parts }}", keys: "${{ steps.missing.outputs.keys }}" }
     steps:
       - uses: actions/checkout@v4
         with: { path: harness, sparse-checkout: tools/cloud-matrix, persist-credentials: false }
       - id: plan
         shell: bash
         env: { REF: "${{ inputs.ref }}" }
-        run: mkdir w && cd w && bash ../harness/tools/cloud-matrix/plan.sh "$REF" ../../harness/tools/cloud-matrix | tee -a "$GITHUB_OUTPUT"
-      - { id: app, uses: actions/cache/restore@v4, with: { path: app, key: "${{ steps.plan.outputs.app }}", lookup-only: true, enableCrossOsArchive: true } }
-      - { id: hook32, uses: actions/cache/restore@v4, with: { path: parts/hook32, key: "${{ steps.plan.outputs.hook32 }}", lookup-only: true, enableCrossOsArchive: true } }
-      - { id: hook64, uses: actions/cache/restore@v4, with: { path: parts/hook64, key: "${{ steps.plan.outputs.hook64 }}", lookup-only: true, enableCrossOsArchive: true } }
-      - { id: dlls, uses: actions/cache/restore@v4, with: { path: parts/dlls, key: "${{ steps.plan.outputs.dlls }}", lookup-only: true, enableCrossOsArchive: true } }
-      - { id: bridge, uses: actions/cache/restore@v4, with: { path: parts/bridge, key: "${{ steps.plan.outputs.bridge }}", lookup-only: true, enableCrossOsArchive: true } }
-      - { id: desktop, uses: actions/cache/restore@v4, with: { path: parts/desktop, key: "${{ steps.plan.outputs.desktop }}", lookup-only: true, enableCrossOsArchive: true } }
+        run: mkdir w && cd w && bash ../harness/tools/cloud-matrix/plan.sh "$REF" ../../harness/tools/cloud-matrix | tee -a "$GITHUB_OUTPUT" ../plan.txt
       - id: missing
         shell: bash
-        env: { STEPS: "${{ toJSON(steps) }}" }
-        run: |
-          jq -r '. as $s | ["hook32","hook64","dlls","bridge","desktop"] | "keys=" + (map({(.): $s.plan.outputs[.]}) | add | tojson),
-            "parts=" + (if $s.app.outputs["cache-hit"] == "true" then [] else map(select($s[.].outputs["cache-hit"] != "true")) end | tojson)' <<< "$STEPS" | tee -a "$GITHUB_OUTPUT"
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: bash harness/tools/cloud-matrix/missing.sh plan.txt | tee -a "$GITHUB_OUTPUT"
   part:
-    name: "编译 ${{ fromJSON('{\"hook32\":\"32 位钩子\",\"hook64\":\"64 位钩子\",\"dlls\":\"其余原生程序\",\"bridge\":\"HookBridge 和脚本引擎\",\"desktop\":\"主程序\"}')[matrix.part] }}"
+    name: "编译 ${{ fromJSON(needs.plan.outputs.labels || '{}')[matrix.part] }}" # with its key: another run sees that it is being compiled
     needs: plan
     if: needs.plan.outputs.parts != '[]'
     runs-on: windows-2022
@@ -61,7 +54,7 @@ jobs:
       - uses: actions/cache/save@v4
         with: { path: "parts/${{ matrix.part }}", key: "${{ fromJSON(needs.plan.outputs.keys)[matrix.part] }}", enableCrossOsArchive: true }
   app:
-    name: 拼成完整程序
+    name: "拼成完整程序 ${{ needs.plan.outputs.short }}"
     needs: [plan, part]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.made != 'true' }}
     runs-on: windows-2022
@@ -73,6 +66,14 @@ jobs:
         with: { repository: ilynthn/MeguLit, path: src, ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - name: Parts another run is still compiling
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}", KEYS: "${{ needs.plan.outputs.keys }}" }
+        run: |
+          for ((i = 0; i < 60; i++)); do
+            kept=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" --jq '.actions_caches[].key'); miss=''
+            for k in $(node -p 'Object.values(JSON.parse(process.env.KEYS)).join(" ")'); do grep -qxF "$k" <<< "$kept" || miss=1; done; [ -z "$miss" ] && break; sleep 10
+          done
       - { uses: actions/cache/restore@v4, with: { path: parts/hook32, key: "${{ fromJSON(needs.plan.outputs.keys).hook32 }}", fail-on-cache-miss: true, enableCrossOsArchive: true } }
       - { uses: actions/cache/restore@v4, with: { path: parts/hook64, key: "${{ fromJSON(needs.plan.outputs.keys).hook64 }}", fail-on-cache-miss: true, enableCrossOsArchive: true } }
       - { uses: actions/cache/restore@v4, with: { path: parts/dlls, key: "${{ fromJSON(needs.plan.outputs.keys).dlls }}", fail-on-cache-miss: true, enableCrossOsArchive: true } }
