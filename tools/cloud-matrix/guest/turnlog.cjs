@@ -29,4 +29,6 @@ function share(gap, from, c) {
   if (!c.given) return null; const part = t => Math.max(0, Math.min(gap, Math.round(from + gap - t)));
   return { game: gap - part(c.given), extra: part(c.given), least: c.drawn ? part(c.drawn) : null };
 }
-module.exports = { read, clock, share };
+/* the game took the line down in between: the next one is another line, whatever its first letters are */
+const cleared = (rows, from, to) => rows.some(([t, l]) => t >= from && t <= to && /cleared by the game|ev=gone/.test(l));
+module.exports = { cleared, read, clock, share };

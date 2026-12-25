@@ -34,4 +34,6 @@ function merge(states, windows, set) {
     const seen = a => open(a) && s.g.some(b => near(a, b)); return { t, old: set.old.map(seen), fresh: [...set.fresh.map(seen), !set.same && s.g.some(b => open(b) && !set.old.some(a => near(a, b)))] }; // or any other new letter: a line may come and be followed by the next one while the script waits
   });
 }
-module.exports = { plan, blinks, gap, emptied, merge };
+/* the part of a gap that is MeguLit's: by the logs where they tell; else beyond what the same box stands empty with MeguLit closed */
+const ours = (t, own) => t.clock?.given ? t.least ?? t.extra : t.gap === null || t.gap === undefined ? 0 : Math.max(0, t.gap - (own ?? 0));
+module.exports = { ours, plan, blinks, gap, emptied, merge };
