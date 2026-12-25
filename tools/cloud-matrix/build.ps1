@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds a MeguLit folder that runs, on a hosted Windows machine, from any checkout.
-#   build.ps1 -Source <checkout>                          compile
-#   build.ps1 -Source <checkout> -Out <folder to create>  put the compiled checkout together as an app folder
+#   build.ps1 -Source <checkout> -Part <part> -Out <folder>  compile one part; its programs go to the folder
+#   build.ps1 -Source <checkout> -Parts <folder> -Out <folder to create>  put the parts together as an app folder
+# Parts, each on a machine of its own: hook32 and hook64 (LunaHook), dlls (the other C++ programs), bridge (C# and the script reader), desktop (MeguLit.exe)
 # Build.ps1 of that checkout does the building (the same steps a release uses). The LunaHook sources it needs outside the
 # repository are fetched at the commit native/megulithook was derived from.
 param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Out, [ValidateSet('hook32', 'hook64', 'dlls', 'bridge', 'desktop')][string]$Part, [string]$Parts)
@@ -9,7 +10,8 @@ $ErrorActionPreference = 'Stop'
 $Source = (Resolve-Path $Source).Path
 $HookCommit = 'f72381db9d8b63e9192221b01cbad1cb90c4048a'
 function Run([scriptblock]$b, [string]$what) { & $b; if ($LASTEXITCODE) { throw "$what failed ($LASTEXITCODE)" } }
-if (-not $Out) {
+if ($Part) {
+  if ($Part -like 'hook*') {
   $tree = Join-Path $env:RUNNER_TEMP 'hook-tree'
   Run { git init -q "$tree\src" } 'git init'
   Push-Location "$tree\src"
@@ -19,6 +21,7 @@ if (-not $Out) {
   Run { git checkout -q FETCH_HEAD } 'LunaHook checkout'
   Pop-Location
   $env:MEGULIT_HOOK_TREE = $tree
+  }
   # This machine only has to produce the program. The builds' self-tests belong to CI and to the release machine (some need a
   # real display or a fast one), so this throwaway checkout runs the same build steps without them. Latin-1 keeps every byte.
   $bytes = [Text.Encoding]::GetEncoding(28591)

@@ -44,6 +44,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 40
     strategy:
+      fail-fast: false
       matrix: { part: "${{ fromJSON(needs.plan.outputs.parts) }}" }
     steps:
       - uses: actions/checkout@v4
