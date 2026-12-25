@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: 编译
+run-name: "编译 ${{ inputs.ref }} ${{ inputs.tag }}"
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch or commit of ilynthn/MeguLit", required: true }
+      tag: { description: "Filled in by the local tool to find its own run", required: false, default: "" }
+  workflow_call:
+    inputs: { ref: { type: string, required: true } }
+    outputs: { sha: { value: "${{ jobs.plan.outputs.sha }}" }, app: { value: "${{ jobs.plan.outputs.app }}" } }
+permissions:
+  contents: read
+# A commit is put together once and kept under its number; a part is compiled once for its sources, whatever the commit.
+jobs:
+  plan:
+    name: 查缓存
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs: { sha: "${{ steps.plan.outputs.sha }}", app: "${{ steps.plan.outputs.app }}", made: "${{ steps.app.outputs.cache-hit }}", parts: "${{ steps.missing.outputs.parts }}", keys: "${{ steps.missing.outputs.keys }}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness, sparse-checkout: tools/cloud-matrix, persist-credentials: false }
+      - id: plan
+        shell: bash
+        env: { REF: "${{ inputs.ref }}" }
+        run: mkdir w && cd w && bash ../harness/tools/cloud-matrix/plan.sh "$REF" ../../harness/tools/cloud-matrix | tee -a "$GITHUB_OUTPUT"
+      - { id: app, uses: actions/cache/restore@v4, with: { path: app, key: "${{ steps.plan.outputs.app }}", lookup-only: true, enableCrossOsArchive: true } }
+      - { id: hook32, uses: actions/cache/restore@v4, with: { path: parts/hook32, key: "${{ steps.plan.outputs.hook32 }}", lookup-only: true, enableCrossOsArchive: true } }
+      - { id: hook64, uses: actions/cache/restore@v4, with: { path: parts/hook64, key: "${{ steps.plan.outputs.hook64 }}", lookup-only: true, enableCrossOsArchive: true } }
+      - { id: dlls, uses: actions/cache/restore@v4, with: { path: parts/dlls, key: "${{ steps.plan.outputs.dlls }}", lookup-only: true, enableCrossOsArchive: true } }
+      - { id: bridge, uses: actions/cache/restore@v4, with: { path: parts/bridge, key: "${{ steps.plan.outputs.bridge }}", lookup-only: true, enableCrossOsArchive: true } }
+      - { id: desktop, uses: actions/cache/restore@v4, with: { path: parts/desktop, key: "${{ steps.plan.outputs.desktop }}", lookup-only: true, enableCrossOsArchive: true } }
+      - id: missing
+        shell: bash
+        env: { STEPS: "${{ toJSON(steps) }}" }
+        run: |
+          jq -r '. as $s | ["hook32","hook64","dlls","bridge","desktop"] | "keys=" + (map({(.): $s.plan.outputs[.]}) | add | tojson),
+            "parts=" + (if $s.app.outputs["cache-hit"] == "true" then [] else map(select($s[.].outputs["cache-hit"] != "true")) end | tojson)' <<< "$STEPS" | tee -a "$GITHUB_OUTPUT"
+  part:
+    name: "编译 ${{ fromJSON('{\"hook32\":\"32 位钩子\",\"hook64\":\"64 位钩子\",\"dlls\":\"其余原生程序\",\"bridge\":\"HookBridge 和脚本引擎\",\"desktop\":\"主程序\"}')[matrix.part] }}"
+    needs: plan
+    if: needs.plan.outputs.parts != '[]'
+    runs-on: windows-2022
+    timeout-minutes: 40
+    strategy:
+      matrix: { part: "${{ fromJSON(needs.plan.outputs.parts) }}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness, sparse-checkout: tools/cloud-matrix, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: ilynthn/MeguLit, path: src, ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: Swatinem/rust-cache@v2 # the crates, not this program
+        if: matrix.part == 'desktop' || matrix.part == 'bridge'
+        with: { workspaces: "${{ matrix.part == 'desktop' && 'src/desktop' || 'src/engine' }}", shared-key: "${{ matrix.part }}", cache-on-failure: false }
+      - shell: pwsh
+        run: ./harness/tools/cloud-matrix/build.ps1 -Source src -Part ${{ matrix.part }} -Out parts/${{ matrix.part }}
+      - uses: actions/cache/save@v4
+        with: { path: "parts/${{ matrix.part }}", key: "${{ fromJSON(needs.plan.outputs.keys)[matrix.part] }}", enableCrossOsArchive: true }
+  app:
+    name: 拼成完整程序
+    needs: [plan, part]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.made != 'true' }}
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness, sparse-checkout: tools/cloud-matrix, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: ilynthn/MeguLit, path: src, ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - { uses: actions/cache/restore@v4, with: { path: parts/hook32, key: "${{ fromJSON(needs.plan.outputs.keys).hook32 }}", fail-on-cache-miss: true, enableCrossOsArchive: true } }
+      - { uses: actions/cache/restore@v4, with: { path: parts/hook64, key: "${{ fromJSON(needs.plan.outputs.keys).hook64 }}", fail-on-cache-miss: true, enableCrossOsArchive: true } }
+      - { uses: actions/cache/restore@v4, with: { path: parts/dlls, key: "${{ fromJSON(needs.plan.outputs.keys).dlls }}", fail-on-cache-miss: true, enableCrossOsArchive: true } }
+      - { uses: actions/cache/restore@v4, with: { path: parts/bridge, key: "${{ fromJSON(needs.plan.outputs.keys).bridge }}", fail-on-cache-miss: true, enableCrossOsArchive: true } }
+      - { uses: actions/cache/restore@v4, with: { path: parts/desktop, key: "${{ fromJSON(needs.plan.outputs.keys).desktop }}", fail-on-cache-miss: true, enableCrossOsArchive: true } }
+      - shell: pwsh
+        run: ./harness/tools/cloud-matrix/build.ps1 -Source src -Parts parts -Out app
+      - uses: actions/cache/save@v4
+        with: { path: app, key: "${{ needs.plan.outputs.app }}", enableCrossOsArchive: true }
