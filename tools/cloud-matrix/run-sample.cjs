@@ -286,7 +286,10 @@ async function firstLine(p, again_) {
   await desk('grab', 'on'); await readerVisible(false); await sleep(350); await desk('grab', 'bare'); await readerVisible(true); const on = median(await ink('on', p.rects, o)), bare = median(await ink('bare', p.rects, o));
   const parts = []; for (const r of p.rects) parts.push(await desk('diff', 'on', 'bare', r[0] + o[0], r[1] + o[1], r[2], r[3])); const part = median(parts);
   if (!again_ && Math.max(on, bare, part) < .03) { await sleep(2500); const q = await probe(); if (body(q)) return firstLine(q, true); } // the text came before the picture: a scene still fading in
-  const l = { text: p.text.slice(0, 40), on, bare, part, good: on >= .03 && bare <= on * .4 || part >= .03 && bare < .03 /* pale letters: too little contrast for ink */ }; list.push(l); l.shot = await shot(`${begun}-${list.length}-on`, { box: g.client, max: 1280, frame: 'on' }); l.under = await shot(`${begun}-${list.length}-under`, { box: g.client, max: 1280, frame: 'bare' }); log('first lines', begun, l); save();
+  const l = { text: p.text.slice(0, 40), on, bare, part, good: on >= .03 && bare <= on * .4 || part >= .03 && bare < .03 /* pale letters: too little contrast for ink */ }; list.push(l); l.shot = await shot(`${begun}-${list.length}-on`, { box: g.client, max: 1280, frame: 'on' }); l.under = await shot(`${begun}-${list.length}-under`, { box: g.client, max: 1280, frame: 'bare' }); if (!TRANSLATED(p.cn)) { // the first answer from the translator can take some seconds: the line stands there, look again when it has come, or after eight seconds without it
+    const from = Date.now(); let q = p; while (!TRANSLATED(q.cn) && q.text.slice(0, 6) === p.text.slice(0, 6) && Date.now() - from < 8000) { await sleep(300); q = await probe(); }
+    l.translated = TRANSLATED(q.cn) ? Date.now() - from : false; const g = await game(); if (g) { await desk('grab', 'on'); l.later = await shot(`${begun}-${list.length}-later`, { box: g.client, max: 1280, frame: 'on' }); }
+  } log('first lines', begun, l); save();
 }
 /* What was learned has to be there at once the next time: back to the title and into the story again (only where the sample says how), then the game and MeguLit both started anew with the same data */
 async function stopGame() {
