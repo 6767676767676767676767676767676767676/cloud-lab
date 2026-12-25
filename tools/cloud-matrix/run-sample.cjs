@@ -405,6 +405,16 @@ async function choice(p) {
 /* One turn of the page, looked at 60 times a second: letters that stay must not leave for even one picture, and between two pages the box may not stand empty
    for more than two frames. By pictures of the screen where the machine takes them fast enough; elsewhere by the page's own frames and the shape of MeguLit's window. */
 const watcher = () => S.marks ? STEADY + ';\n' + MARKS : STEADY, marks = async (what = 'take') => { if (!S.marks) return; try { return JSON.parse(await cdp('/reader/', `window.__turnMarks.${what}()`, 5000) || 'null'); } catch (e) { log('marks', e.message); } };
+/* CLOUD_TURNS=looks: MeguLit lets the game's own text through for a moment to see how it is painted (the log says "look: "). A player must not see it:
+   all pictures of the screen around each such moment, on the first lines of a first start */
+const LOOKS = { times: new Set(), list: [], on: false };
+async function looksBegin(g) { LOOKS.on = await desk('roll', ...g.client); LOOKS.from = Date.now(); (async () => { while (LOOKS.on) { await sleep(200); await looksTake().catch(e => log('look', e.message)); } })(); }
+async function looksTake() {
+  let text = ''; try { text = fs.readFileSync(path.join(APP, 'logs', 'hook-events.log'), 'utf8'); } catch { return; }
+  for (const [, at, what] of text.matchAll(/^(\S+Z) (look: .*)$/gm)) { const t = Date.parse(at), id = at + what; if (t < LOOKS.from || LOOKS.times.has(id)) continue; LOOKS.times.add(id); const l = { at: t, what: what.slice(0, 300) }; (R.looks ||= []).push(l); if (/waits|not begun/.test(what) || LOOKS.list.length > 5) continue;
+    LOOKS.list.push(l); const k = LOOKS.list.length; while (Date.now() < t + 900) await sleep(50); const q = await probe().catch(() => null), o = await origin().catch(() => [0, 0]); l.line = q?.text.slice(0, 30); l.rects = q?.rects.map(r => [r[0] + o[0], r[1] + o[1], r[2], r[3]].map(Math.round)); l.game = (await game())?.client;
+    l.frames = await desk('rolled', t - 1300, t + 900, path.join(OUT, 'look-' + k), 960); log('look', k, l.what, l.frames.filter(f => f[1]).length); save(); }
+}
 const PAGE = { take: async (which = 'done') => { try { return JSON.parse(await cdp('/reader/', `window.__cloudSteady.take('${which}')`, 5000)); } catch { return []; } } }, WATCH = 2600, EMPTY = 34; // two frames
 async function watch(g, letters, o, hwnd) { // letters in page coordinates; false: nothing to look at
   if (!letters.length) return false; const top = Math.min(...letters.map(a => a[2])) + o[1], end = Math.max(...letters.map(a => a[2] + a[4])) + o[1], h = median(letters.map(a => a[4])), y = Math.max(g.client[1], Math.round(top - h * 2)), Y = Math.min(g.client[1] + g.client[3], Math.round(end + h * 5));
@@ -660,6 +670,7 @@ function finish() {
       let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } await shot('window', { max: 1280 });
       if (g) { await sleep(3000); const over = await covering(await game() || g); if (over) { (R.covered ||= []).push({ when: begun + ' window', by: over, shot: await shot('covered', { max: 1280 }) }); log('game window behind', over); } } // before anything was pressed: where the player finds the game
       if (!g) throw new Stop(alive() ? 'no-window' : 'game-exited', JSON.stringify((await desk('wins')).filter(w => w.client[2] > 60).map(w => [w.title, w.cls, w.client]))); R.window = g.client; save(); if (process.env.CLOUD_TURNS === 'alone') { tape = []; tape.from = Date.now(); }
+      if (process.env.CLOUD_TURNS === 'looks') await looksBegin(await game() || g);
       say('to the dialogue'); await sleep(3000); const p = await reachText(); R.steps.text = Math.round((Date.now() - started) / 1000); save(); return p;
     };
     // some games end by themselves the first time they start on a new machine, with or without MeguLit: judged by the second start, both are in the result
@@ -667,6 +678,7 @@ function finish() {
       if (!(e instanceof Stop) || !['no-window', 'game-exited', 'megulit-launch'].includes(e.code) || alive() || left() < 8 * 60000) throw e;
       R.firstStart = { code: e.code, detail: String(e.detail || '').slice(0, 300), crash: crashes() }; log('first start', R.firstStart); await shot('first-start', { max: 1280 }); await sleep(8000); return begin();
     });
+    if (process.env.CLOUD_TURNS === 'looks') { say('looks'); let was = p.text; for (let i = 0; i < 7; i++) { await sleep(3500); if (isChoice(p)) { await choice(p); p = await probe(); } was = p.text; await advance(p); p = await nextLine(was, 5000); } await sleep(3500); LOOKS.on = false; return finish(); }
     if (process.env.CLOUD_TURNS === 'survey') { say('survey'); await advance(p); await sleep(3000); for (const s of S.survey || []) await step(s); return finish(); }
     if (process.env.CLOUD_TURNS === 'alone') { say('both'); await sideBySide(p, exe); return finish(); }
     if (S.loadFirst && S.load) try { say('load'); const b = begun; await loadAgain(p); begun = b; p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } // options or a fight come soon: saved on the first lines
