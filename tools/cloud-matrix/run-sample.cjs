@@ -115,7 +115,7 @@ function inParts(url, file, parts = 4) {
 function fetchSample() {
   const dir = path.join(APP, '..', 'dl'); fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, id + (S.ext || '.bin')), jar = path.join(dir, 'jar'); let url = S.url;
-  if (S.page) { const m = new RegExp(S.link).exec(curl(['-b', jar, '-c', jar, S.page]).toString('utf8')); if (!m) throw new Stop('download', 'no link on the page'); url = new URL(m[1].replace(/&amp;/g, '&'), S.page).href; }
+  const link = () => { const m = new RegExp(S.link).exec(curl(['-b', jar, '-c', jar, S.page]).toString('utf8')); if (!m) throw new Stop('download', 'no link on the page'); return new URL(m[1].replace(/&amp;/g, '&'), S.page).href; }; if (S.page) url = link();
   if (S.itch) { // the store page's own free download: its token, then a link that lives a minute
     const h = curl(['-b', jar, '-c', jar, S.itch.page]).toString('utf8'), un = t => t.replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#0?39;/g, "'").replace(/&#43;/g, '+');
     const tok = /csrf_token" value="([^"]*)"/.exec(h), up = [...h.matchAll(/data-upload_id="(\d+)"/g)].find(m => { const t = /title="([^"]+)"/.exec(h.slice(m.index, m.index + 900)); return t && un(t[1]) === S.itch.file; });
@@ -123,8 +123,8 @@ function fetchSample() {
     url = JSON.parse(curl(['-b', jar, '-c', jar, '-e', S.itch.page, '--data-urlencode', 'csrf_token=' + un(tok[1]), `${S.itch.page}/file/${up[1]}?source=view_game&as_props=1`]).toString('utf8')).url;
   }
   if (!S.page && !S.itch && inParts(url, file)) { /* here already */ } else
-  for (let i = 0; ; i++) try { curl(['-b', jar, '-c', jar, '-e', S.page || S.from || url, ...(i ? ['-C', '-'] : []), '-o', file, url]); break; } catch (e) { // a broken connection goes on where it stopped
-    log('curl', e.status, String(e.stderr || '').trim().slice(0, 160)); if (i > 4 || ![18, 28, 52, 55, 56, 92].includes(e.status)) throw new Stop('download', 'curl ' + e.status); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000); }
+  for (let i = 0; ; i++) try { curl(['-b', jar, '-c', jar, '-e', S.page || S.from || url, ...(i && !S.page ? ['-C', '-'] : []), '-o', file, url]); break; } catch (e) { // a broken connection goes on where it stopped
+    log('curl', e.status, String(e.stderr || '').trim().slice(0, 160)); if (i > 4 || ![18, 28, 52, 55, 56, 92].includes(e.status)) throw new Stop('download', 'curl ' + e.status); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000); if (S.page) { fs.rmSync(file, { force: true }); url = link(); } } // a page's link is good for one download: asked again it gives a web page
   const h = crypto.createHash('sha256'), fd = fs.openSync(file, 'r'), b = Buffer.alloc(1 << 22); for (let k; (k = fs.readSync(fd, b, 0, b.length, null)) > 0;) h.update(b.subarray(0, k)); fs.closeSync(fd);
   R.file = { sha256: h.digest('hex'), size: fs.statSync(file).size }; log('file', R.file);
   if (S.sha256 && S.sha256 !== R.file.sha256) throw new Stop('download', 'the file is not the listed one any more');
