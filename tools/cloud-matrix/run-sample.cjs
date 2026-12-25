@@ -548,7 +548,7 @@ async function backlog(p) {
   /* 'reader' MeguLit's line is back as it was | 'next' already turned to the line after it | '' still in the log */
   const where = async () => {
     await rest(); await desk('grab', 'after'); L.left = await differ('nolog', 'after'); if (L.left <= near && await differ('nolog', 'after', top) <= calmTop * 1.5 + .01) return 'reader';
-    const n = await probe(); if (body(n) && n.text !== p.text && n.text !== q.text && !read.has(n.text)) { const s = await settle('', 2500); if (s.text !== p.text && !read.has(s.text)) { L.next = s.text.slice(0, 40); await rest(); await desk('grab', 'after'); return 'next'; } }
+    const n = await probe(); if (body(n) && n.text !== p.text && n.text !== q.text && !read.has(n.text) && !(p.text.length > 5 && n.text.includes(p.text)) /* the log page read as one line: still open */) { const s = await settle('', 2500); if (s.text !== p.text && !read.has(s.text)) { L.next = s.text.slice(0, 40); await rest(); await desk('grab', 'after'); return 'next'; } }
     return '';
   };
   const act = async (name, f) => { await desk('grab', 'turn'); log('log press', name, new Date().toISOString()); await f(); await sleep(1100); let w = await where(); if (name !== 'wheel') for (let k = 0; k < 4 && !w; k++) { await sleep(1800); w = await where(); } /* a slow fade, or a line that is typed again */ if (!w && name === 'right' && await differ('nolog', 'after', top) <= Math.max(calmTop * 1.5 + .01, dTop * .15)) w = 'own'; /* the scene is back, the text box is not as it was: another right click would only hide it */ L.way.push(name + (w ? ':' + w : '')); log('log', name, w || 'still open', L.left); return w; };
