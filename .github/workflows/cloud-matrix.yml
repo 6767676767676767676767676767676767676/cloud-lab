@@ -9,6 +9,7 @@ on:
       parallel: { description: "Machines at the same time (this organization has 60)", required: true, default: "60" }
       own_text: { description: "Also turn on MeguLit's own text output (off for players)", type: boolean, default: false }
       fonts: { description: "Also add MS Mincho, Meiryo and the other Japanese fonts (nine minutes a machine)", type: boolean, default: false }
+      turns: { description: "Only measure turned pages: on (MeguLit's picture) or off (the game's own, Alt+H off)", required: false, default: "" }
       tag: { description: "Filled in by the local tool to find its own run", required: false, default: "" }
 permissions:
   contents: read
@@ -96,7 +97,7 @@ jobs:
       - name: Play
         shell: pwsh
         timeout-minutes: 80 # a slow official site may need most of an hour, playing never more than half
-        env: { CLOUD_MATRIX_SAMPLES: "${{ secrets.CLOUD_MATRIX_SAMPLES }}" }
+        env: { CLOUD_MATRIX_SAMPLES: "${{ secrets.CLOUD_MATRIX_SAMPLES }}", CLOUD_TURNS: "${{ inputs.turns }}" }
         run: node harness/tools/cloud-matrix/run-sample.cjs ${{ matrix.sample }} app/MeguLit result
       - name: Encrypt the result
         if: always()

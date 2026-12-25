@@ -370,6 +370,21 @@ async function turn(p, go) {
     (R.turns ||= []).push(T); if (T.blinks?.length || T.gap > EMPTY) { log('turn', T); if (R.turns.filter(x => x.shot).length < 6) { const at_ = T.blinks?.length ? T.blinks[0].at : A.find((f, i) => i && !f.old.some(Boolean))?.t - times[0]; if (at_ >= 0) { const k = times.findIndex(t => t - times[0] >= at_ - 1); await desk('pick', Math.max(0, k), 'turn-now'); T.shot = await shot(T.blinks?.length ? 'blink' : 'empty', { frame: 'turn-now' }); } } }
   } catch (e) { log('turn', e.message); } return q;
 }
+/* The same pages turned once with MeguLit's picture and, on another machine, once with the game's own (learning mode off for the length of the turn):
+   both judged by the same pictures of the screen, so that the two can be paired line by line */
+async function compareTurns(p, off) {
+  await cdp('/reader/', STEADY, 5000).catch(e => log('steady', e.message)); R.pairs = []; let prev = p.text, still = 0;
+  for (let i = 0; i < 45 && R.pairs.filter(t => !t.same && t.gap !== null).length < 14 && still < 4 && left() > 3 * 60000; i++) {
+    if (isChoice(p)) { await choice(p); p = await nextLine(prev, 3500); prev = p.text; continue; }
+    const g = await game(); if (!g) throw new Stop('game-exited', 'while turning pages'); const o = await origin(), was = (await PAGE.take()).pop()?.g || [];
+    if (off) { await front(g); await desk('key', VK.h, 'alt'); await sleep(1300); }
+    const on = await watch(g, was, o, 0).catch(() => false); if (on) await sleep(150); await advance(p); let times = []; if (on) times = (await desk('watched')).times; else await sleep(WATCH);
+    if (off) { await front(await game()); await desk('key', VK.h, 'alt'); await sleep(1300); }
+    p = await nextLine(prev, 3500); if (!p.text || p.text === prev) { still++; continue; } still = 0; prev = p.text;
+    const now = (await PAGE.take()).pop()?.g || []; if (times.length < 2 || !now.length) continue; const set = turnOf.plan(was, now), f = await pictures(set, o, times), gap = set.same ? null : turnOf.gap(f), gone = set.same ? 0 : turnOf.emptied(f), T = { line: p.text.slice(0, 24), same: set.same, gap, gone: gone && Math.round(gone - times[0]), step: Math.round((times[times.length - 1] - times[0]) / (times.length - 1) * 10) / 10 };
+    if (gap !== null && R.pairs.filter(x => x.shot).length < 14) { const k = times.findIndex(t => t >= gone + gap / 2); await desk('pick', Math.max(0, k), 'turn-now'); T.shot = await shot('pair', { frame: 'turn-now' }); }
+    R.pairs.push(T); log('pair', T); save(); }
+}
 async function steady(p) {
   await cdp('/reader/', STEADY, 5000).catch(e => log('steady', e.message)); let prev = p.text, turned = 0;
   for (let i = 0; i < 14 && turned < 10 && left() > 4 * 60000; i++) { if (isChoice(p)) break; let went = false; const q = await turn(p, async () => (went = await advance(p)) ? nextLine(prev, 3500) : p); if (!went) break; p = q; read.add(p.text); if (p.text && p.text !== prev) { turned++; prev = p.text; missed = 0; } else missed++; }
@@ -533,6 +548,7 @@ function finish() {
       if (!WALK && round()) { await leaveSettings(); i = -1; continue; }
       prev = p.text; await advance(p); await sleep(900);
     }
+    if (process.env.CLOUD_TURNS) { say('turns ' + process.env.CLOUD_TURNS); await compareTurns(await settle(prev, 3500), process.env.CLOUD_TURNS === 'off'); return finish(); }
     say('steady'); p = await steady(await settle(prev, 3500)); prev = p.text; if (!isChoice(p)) await advance(p);
     say('pages'); let stuck = 0, turning = 0;
     for (let i = 0; i < (S.pages || 40) && left() > 2.5 * 60000; i++) {
