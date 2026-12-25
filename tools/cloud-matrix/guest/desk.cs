@@ -94,9 +94,9 @@ static class Desk {
       try { using (var g = Graphics.FromImage(b)) g.CopyFromScreen(Around.X, Around.Y, 0, 0, b.Size); lock (Ring) Ring.Add(new KeyValuePair<double, Bitmap>(start + clock.Elapsed.TotalMilliseconds, b)); } catch (Win32Exception) { b.Dispose(); }
       int rest = (int)(30 - (clock.Elapsed.TotalMilliseconds - t)); if (rest > 0) Thread.Sleep(rest); }
   }
-  static void Jpeg(Bitmap b, string file, int max) {
-    double k = max > 0 && b.Width > max ? (double)max / b.Width : 1; using (var o = new Bitmap((int)(b.Width * k), Math.Max(1, (int)(b.Height * k)), PixelFormat.Format24bppRgb)) using (var g = Graphics.FromImage(o)) {
-      g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic; g.DrawImage(b, new Rectangle(0, 0, o.Width, o.Height)); var p = new EncoderParameters(1); p.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 85L); foreach (var c in ImageCodecInfo.GetImageEncoders()) if (c.MimeType == "image/jpeg") o.Save(file, c, p); }
+  static void Jpeg(Bitmap b, Rectangle r, string file, int max) {
+    double k = max > 0 && r.Width > max ? (double)max / r.Width : 1; using (var o = new Bitmap((int)(r.Width * k), Math.Max(1, (int)(r.Height * k)), PixelFormat.Format24bppRgb)) using (var g = Graphics.FromImage(o)) {
+      g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic; g.DrawImage(b, new Rectangle(0, 0, o.Width, o.Height), r, GraphicsUnit.Pixel); var p = new EncoderParameters(1); p.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 85L); foreach (var c in ImageCodecInfo.GetImageEncoders()) if (c.MimeType == "image/jpeg") o.Save(file, c, p); }
   }
   static void Watch(int ms, IntPtr w) {
     var clock = System.Diagnostics.Stopwatch.StartNew(); double start = Now(), next = 0; string was = null;
@@ -147,9 +147,9 @@ static class Desk {
       case "pick": { var f = Seen[n(1)]; var b = new Bitmap(Part.Width, Part.Height, PixelFormat.Format24bppRgb); var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb); var row = new byte[b.Width * 3];
         for (int y = 0; y < b.Height; y++) { for (int x = 0; x < b.Width; x++) row[x * 3] = row[x * 3 + 1] = row[x * 3 + 2] = f[y * b.Width + x]; Marshal.Copy(row, 0, d.Scan0 + y * d.Stride, row.Length); } b.UnlockBits(d); Bitmap old; if (Frames.TryGetValue(a[2], out old)) old.Dispose(); Frames[a[2]] = b; return true; }
       case "roll": { Around = Rectangle.Intersect(new Rectangle(0, 0, GetSystemMetrics(0), GetSystemMetrics(1)), new Rectangle(n(1), n(2), n(3), n(4))); if (Around.Width < 8 || Around.Height < 8) return false; timeBeginPeriod(1); Rolling = true; new Thread(Roll) { IsBackground = true }.Start(); return true; }
-      case "rolled": { double from = double.Parse(a[1], CultureInfo.InvariantCulture), to = double.Parse(a[2], CultureInfo.InvariantCulture); var o = new List<object>(); lock (Ring) { byte[] was = null; foreach (var f in Ring) { if (f.Key < from || f.Key > to) continue; // only the pictures that differ from the one before
-            var now = Grey(f.Value, 0, 0, f.Value.Width, f.Value.Height); int c = 0; if (was != null) for (int i = 0; i < now.Length; i++) if (Math.Abs(now[i] - was[i]) > 20) c++; if (was != null && c < 30) { o.Add(new object[] { Math.Round(f.Key, 1), null }); continue; } was = now;
-            string name = Path.GetFileName(a[3]) + "-" + o.Count.ToString("00") + ".jpg"; Jpeg(f.Value, Path.Combine(Path.GetDirectoryName(a[3]), name), n(4)); o.Add(new object[] { Math.Round(f.Key, 1), name }); } } return o; }
+      case "rolled": { double from = double.Parse(a[1], CultureInfo.InvariantCulture), to = double.Parse(a[2], CultureInfo.InvariantCulture); var o = new List<object>(); var part = Rectangle.Intersect(Around, new Rectangle(n(5), n(6), n(7), n(8))); if (part.Width < 8 || part.Height < 8) part = Around; part.Offset(-Around.X, -Around.Y); lock (Ring) { byte[] was = null; foreach (var f in Ring) { if (f.Key < from || f.Key > to) continue; // only the pictures that differ from the one before
+            var now = Grey(f.Value, part.X, part.Y, part.Width, part.Height); int c = 0; if (was != null) for (int i = 0; i < now.Length; i++) if (Math.Abs(now[i] - was[i]) > 20) c++; if (was != null && c < 30) { o.Add(new object[] { Math.Round(f.Key, 1), null }); continue; } was = now;
+            string name = Path.GetFileName(a[3]) + "-" + o.Count.ToString("00") + ".jpg"; Jpeg(f.Value, part, Path.Combine(Path.GetDirectoryName(a[3]), name), n(4)); o.Add(new object[] { Math.Round(f.Key, 1), name }); } } return o; }
       case "ink": { var o = new List<double>(); for (int k = 2; k + 3 < a.Length; k += 4) o.Add(Ink(Grey(Frames[a[1]], n(k), n(k + 1), n(k + 2), n(k + 3)))); return o; }
       case "diff": { var x = Grey(Frames[a[1]], n(3), n(4), n(5), n(6)); var y = Grey(Frames[a[2]], n(3), n(4), n(5), n(6)); if (x.Length == 0 || x.Length != y.Length) return 1; int c = 0; for (int i = 0; i < x.Length; i++) if (Math.Abs(x[i] - y[i]) > 24) c++; return Math.Round((double)c / x.Length, 4); }
     }

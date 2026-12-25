@@ -408,12 +408,12 @@ const watcher = () => S.marks ? STEADY + ';\n' + MARKS : STEADY, marks = async (
 /* CLOUD_TURNS=looks: MeguLit lets the game's own text through for a moment to see how it is painted (the log says "look: "). A player must not see it:
    all pictures of the screen around each such moment, on the first lines of a first start */
 const LOOKS = { times: new Set(), list: [], on: false };
-async function looksBegin(g) { LOOKS.on = await desk('roll', ...g.client); LOOKS.from = Date.now(); (async () => { while (LOOKS.on) { await sleep(200); await looksTake().catch(e => log('look', e.message)); } })(); }
+async function looksBegin() { LOOKS.on = await desk('roll', 0, 0, 9999, 9999); LOOKS.from = Date.now(); (async () => { while (LOOKS.on) { await sleep(200); await looksTake().catch(e => log('look', e.message)); } })(); }
 async function looksTake() {
   let text = ''; try { text = fs.readFileSync(path.join(APP, 'logs', 'hook-events.log'), 'utf8'); } catch { return; }
   for (const [, at, what] of text.matchAll(/^(\S+Z) (look: .*)$/gm)) { const t = Date.parse(at), id = at + what; if (t < LOOKS.from || LOOKS.times.has(id)) continue; LOOKS.times.add(id); const l = { at: t, what: what.slice(0, 300) }; (R.looks ||= []).push(l); if (/waits|not begun/.test(what) || LOOKS.list.length > 5) continue;
     LOOKS.list.push(l); const k = LOOKS.list.length; while (Date.now() < t + 900) await sleep(50); const q = await probe().catch(() => null), o = await origin().catch(() => [0, 0]); l.line = q?.text.slice(0, 30); l.rects = q?.rects.map(r => [r[0] + o[0], r[1] + o[1], r[2], r[3]].map(Math.round)); l.game = (await game())?.client;
-    l.frames = await desk('rolled', t - 1300, t + 900, path.join(OUT, 'look-' + k), 960); log('look', k, l.what, l.frames.filter(f => f[1]).length); save(); }
+    l.frames = await desk('rolled', t - 1300, t + 900, path.join(OUT, 'look-' + k), 1280, ...(l.game || [0, 0, 9999, 9999])); log('look', k, l.what, l.frames.filter(f => f[1]).length); save(); }
 }
 const PAGE = { take: async (which = 'done') => { try { return JSON.parse(await cdp('/reader/', `window.__cloudSteady.take('${which}')`, 5000)); } catch { return []; } } }, WATCH = 2600, EMPTY = 34; // two frames
 async function watch(g, letters, o, hwnd) { // letters in page coordinates; false: nothing to look at
@@ -663,6 +663,7 @@ function finish() {
     if (many) { await opens(exe, +many[1], async () => { await call('launch_prepare', { id: saved.id, mode: 'learn' }); await call('launch', { id: saved.id, mode: 'learn' }); }); return finish(); }
     const watch = cp.spawn(path.join(__dirname, 'guest', 'hang.exe'), [path.join(OUT, 'hang'), ...roots], { stdio: 'ignore', windowsHide: true }); watch.on('error', e => log('hang', e.message)); watch.unref(); // a game that stops answering leaves a dump
     const begin = async () => {
+      if (process.env.CLOUD_TURNS === 'looks') await looksBegin(); // some games open on the first line
       stages.push([begun, Date.now()]); say('launch'); await call('launch_prepare', { id: saved.id, mode: 'learn' }); 
       R.launch = await call('launch', { id: saved.id, mode: 'learn' }).catch(async e => { // a slow start: MeguLit gave up, the game goes on. A player would press the button again once it is there
         if (!/GAME_WINDOW_NOT_READY/.test(e.detail)) throw e; let g; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } R.slowStart = !!g; log('slow start', !!g); if (!g) throw e;
@@ -670,7 +671,6 @@ function finish() {
       let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } await shot('window', { max: 1280 });
       if (g) { await sleep(3000); const over = await covering(await game() || g); if (over) { (R.covered ||= []).push({ when: begun + ' window', by: over, shot: await shot('covered', { max: 1280 }) }); log('game window behind', over); } } // before anything was pressed: where the player finds the game
       if (!g) throw new Stop(alive() ? 'no-window' : 'game-exited', JSON.stringify((await desk('wins')).filter(w => w.client[2] > 60).map(w => [w.title, w.cls, w.client]))); R.window = g.client; save(); if (process.env.CLOUD_TURNS === 'alone') { tape = []; tape.from = Date.now(); }
-      if (process.env.CLOUD_TURNS === 'looks') await looksBegin(await game() || g);
       say('to the dialogue'); await sleep(3000); const p = await reachText(); R.steps.text = Math.round((Date.now() - started) / 1000); save(); return p;
     };
     // some games end by themselves the first time they start on a new machine, with or without MeguLit: judged by the second start, both are in the result
