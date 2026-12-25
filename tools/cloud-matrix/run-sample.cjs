@@ -39,7 +39,7 @@ async function game() { return (await desk('wins')).filter(w => inside(w.path) &
 function alive() { try { return cp.execFileSync('powershell', ['-NoProfile', '-Command', "Get-Process | Where-Object Path | ForEach-Object Path"], { encoding: 'utf8' }).split(/\r?\n/).some(inside); } catch { return true; } }
 async function front(g) { if (!g.fg) await desk('front', g.hwnd); }
 async function at(g, fx, fy, button) { await front(g); await desk('click', Math.round(g.client[0] + g.client[2] * fx), Math.round(g.client[1] + g.client[3] * fy), button || 'left', S.press || 70); } // press: a game that looks at the mouse only a few times a second here
-const turnOf = require('./guest/turn.cjs'), turnLog = require('./guest/turnlog.cjs');
+const turnOf = require('./guest/turn.cjs'), turnLog = require('./guest/turnlog.cjs'), { starts } = require('./guest/firsts.cjs');
 const VK = { enter: 0x0D, esc: 0x1B, space: 0x20, ctrl: 0x11, down: 0x28, up: 0x26, left: 0x25, right: 0x27, z: 0x5A, x: 0x58, h: 0x48 };
 
 const MENU = /Ren'Py|Unity/.test(S.engine); // a right click opens the save menu there: never sent, the log is left by turning the wheel back
@@ -272,14 +272,28 @@ async function pressButton(g) {
   log('buttons', hot); lit = hot; const next = hot.find(q => !tried.some(t => Math.abs(t[0] - q[0]) < .05 && Math.abs(t[1] - q[1]) < .04)); if (!next) return false;
   tried.push(next); await shot('button', { box: g.client, max: 800, frame: 'still' }); await at(g, next[0], next[1]); await sleep(2500); return true;
 }
+/* One of the first lines after the story began: is it MeguLit's, with the original hidden? By two pictures, with the reader page and without */
+let begun = 'first';
+async function firstLine(p) {
+  const list = (R.firsts ||= {})[begun] ||= []; if (list.length > 11 || list.some(l => l.good)) return; await sleep(900); const q = await probe(); if (q.text.startsWith(p.text)) p = q; const g = await game(), o = await origin(); if (!g) return;
+  await desk('grab', 'on'); await readerVisible(false); await sleep(350); await desk('grab', 'bare'); await readerVisible(true); const on = median(await ink('on', p.rects, o)), bare = median(await ink('bare', p.rects, o));
+  const l = { text: p.text.slice(0, 40), on, bare, good: on >= .03 && bare <= on * .4 }; list.push(l); l.shot = await shot(`${begun}-${list.length}-on`, { box: g.client, max: 1280, frame: 'on' }); l.under = await shot(`${begun}-${list.length}-under`, { box: g.client, max: 1280, frame: 'bare' }); log('first lines', begun, l); save();
+}
+/* What was learned has to be there at once the next time: back to the title and into the story again (only where the sample says how), then the game and MeguLit both started anew with the same data */
+async function again(exe, begin) {
+  R.lastWindow = R.window; begun = 'restart'; say('start again'); clock = Date.now(); arm(LIMIT);
+  cp.spawnSync('powershell', ['-NoProfile', '-Command', "$at = $env:GAMES_AT.Split('|'); Get-Process | Where-Object { $p = $_.Path; $p -and ($at | Where-Object { $p.StartsWith($_ + '\\', 'OrdinalIgnoreCase') }) } | Stop-Process -Force"], { env: { ...process.env, GAMES_AT: roots.join('|') } });
+  await sleep(4000); if (!startTask(['up', APP])) return why('restart-unread', 'MeguLit did not start'); await sleep(6000);
+  try { await begin(); } catch (e) { why('restart-unread', `${e.code || ''} ${e.detail || e.message}`); await shot('restart-stopped').catch(() => 0); }
+}
 async function reachText() {
-  for (const s of S.steps || []) await step(s);
+  for (const s of begun === 'restart' && S.stepsAgain || S.steps || []) await step(s);
   scans = 0; tried.length = 0; let last = '', seen = 0, gone = 0, still = 0, changed = 0;
   for (let i = 0; i < (S.tries || 70) && left() > 6 * 60000; i++) {
     await dialogs(); await shutOwn(); const g = await game();
     if (!g) { if (!alive() && ++gone >= 3) throw new Stop('game-exited'); await sleep(1500); continue; } gone = 0;
     const p = await probe();
-    if (body(p) && p.text !== last) { log('text', p.text); last = p.text; if (++seen >= 2) return p; }
+    if (body(p) && p.text !== last) { log('text', p.text); last = p.text; await firstLine(p); const list = R.firsts?.[begun] || []; if (++seen >= 2 && (begun === 'first' || list.some(l => l.good) || seen > 11)) return p; }
     await desk('grab', 'now'); still = i && await desk('diff', 'now', 'before', ...g.client) < .004 ? still + 1 : 0; if (!still) changed++; await desk('grab', 'before');
     if (still < 2 || i % 6 === 0) await shot('way', { box: g.client, max: 800, frame: 'now' });
     if (still >= 3) { // also when a title's own labels were read as a line
@@ -407,6 +421,7 @@ async function lineUp(p) {
   await desk('move', g.client[0] + g.client[2] - 6, g.client[1] + 6); await sleep(300); await desk('grab', 'up1'); await readerVisible(false); await sleep(350); await desk('grab', 'up2'); await sleep(350); await desk('grab', 'up3'); await readerVisible(true); await sleep(350);
   const d = await desk('diff', 'up1', 'up2', ...box), calm = await desk('diff', 'up2', 'up3', ...box), up = d > calm * 1.5 + .01; log('line on the screen', up, d, calm); return up;
 }
+let hung; const arm = ms => { clearTimeout(hung); hung = setTimeout(() => { why('hung', now); R.early = !R.lines.length; finish(); }, ms + 3 * 60000); hung.unref(); };
 const unjudged = what => { (R.notJudged ||= []).push(what); log('not judged, no line on the screen:', what); };
 /* a way out along the edges of a page (BACK, もどる, ×): whatever lights up under the pointer there */
 async function edgeButtons(g) {
@@ -507,6 +522,7 @@ function judge() {
 const EARLY = new Set(['dialog', 'hung', 'download', 'unpack', 'no-program', 'no-window', 'game-exited']);
 
 function finish() {
+  if (R.firsts) { R.starts = starts(R.firsts); if (R.firsts.restart?.length && R.starts.restart !== 1) why('not-learned', `after a restart from line ${R.starts.restart || 'none'}`); if (R.firsts.reopen?.length && R.starts.reopen !== 1) why('not-learned', `begun again from line ${R.starts.reopen || 'none'}`); }
   if (R.lines.length) judge();
   const down = clicks().filter(c => c.isolated).map(c => [Date.parse(c.at), c.x, c.y]); R.kept = free.filter(f => down.some(d => Math.abs(d[0] - f[0]) < 1500 && Math.abs(d[1] - f[1]) < 3 && Math.abs(d[2] - f[2]) < 3)).map(f => f.slice(1));
   R.verdict = !R.reasons.length ? 'pass' : R.reasons.every(r => r.code === 'log-open') ? 'unjudged' : R.lines.some(l => l.text) ? 'partial' : R.early ? 'not-run' : 'fail'; R.seconds = Math.round((Date.now() - started) / 1000); save();
@@ -518,7 +534,7 @@ function finish() {
   try {
     say('download'); const file = fetchSample(); say('unpack'); runtimes(); let setup = file; if (S.wizard === true) { setup = path.join(GAMES, 'setup.exe'); fs.mkdirSync(GAMES, { recursive: true }); fs.renameSync(file, setup); } else { exe = unpack(file); fs.rmSync(file, { force: true }); }
     if (S.wizard) { say('setup'); exe = await wizard(setup); } softwareDrawing(exe);
-    clock = Date.now(); setTimeout(() => { why('hung', now); R.early = !R.lines.length; finish(); }, LIMIT + 3 * 60000).unref();
+    clock = Date.now(); arm(LIMIT);
     say('megulit'); if (!startTask(['up', APP])) throw new Stop('megulit-start', 'no debugging port'); await sleep(5000);
     const title = path.basename(path.dirname(exe)); const saved = await call('save_game', { title, executable: exe, titleAuto: true }); await sleep(4000);
     const home = JSON.parse(String(await svc('home', {}))); const rec = home.games?.find(g => g.id === saved.id); R.found = rec && { engine: rec.engine, title: rec.title }; log('library', rec || 'not listed'); await shot('library', { max: 1280 });
@@ -561,7 +577,8 @@ function finish() {
       if (few) { if (turning === 1) await cdp('/reader/', STEADY, 5000).catch(() => 0); p = await turn(p, async () => (went = await advance(p)) ? nextLine(prev, 3500) : p); } else went = await advance(p); if (!went) throw new Stop('game-exited', 'while turning pages'); await sleep(500);
     }
     p = await settle('', 2500); for (let i = 0; i < 4 && [...p.text].filter(c => /[ぁ-んァ-ヶ一-龠]/.test(c)).length < 8 && !isChoice(p); i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); } // 「……」 is too little to see come and go
-    if (R.stuck && body(p) && p.text !== prev) R.stuck = false; /* a film, over by now */ say('log'); const up = await lineUp(p); if (!up && R.stuck) { R.stuck = false; log('stuck without a line: a title or a film'); } if (!WALK) { if (up) await backlog(p); else unjudged('log'); } /* RPG Maker has none */ p = await probe(); say('close MeguLit'); await leaveMeguLit(p);
+    if (R.stuck && body(p) && p.text !== prev) R.stuck = false; /* a film, over by now */ say('log'); const up = await lineUp(p); if (!up && R.stuck) { R.stuck = false; log('stuck without a line: a title or a film'); } if (!WALK) { if (up) await backlog(p); else unjudged('log'); } /* RPG Maker has none */ p = await probe(); if (S.again) try { say('begin again'); begun = 'reopen'; for (const s of S.again) await step(s); p = await reachText(); } catch (e) { log('begin again', e.code || e.message); unjudged('begin again'); p = await probe(); } say('close MeguLit'); await leaveMeguLit(p);
+    await again(exe, begin);
   } catch (e) { if (!(e instanceof Stop)) log(e.stack); why(e.code && e instanceof Stop ? e.code : 'harness', e.detail || e.message); await shot('stopped').catch(() => 0); R.early = EARLY.has(e.code) || /^megulit/.test(e.code) || !(e instanceof Stop);
     if (exe && ['no-window', 'game-exited', 'megulit-launch'].includes(e.code) && !R.lines.length) await alone(exe).catch(x => log('alone', x.message)); }
   finish();
