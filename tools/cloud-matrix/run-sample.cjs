@@ -467,7 +467,7 @@ async function sideBySide(p, exe) {
     if (skip) { if (e !== skip) continue; skip = null; last = Date.now(); m = null; }
     await sleep(Math.max(0, (i ? e.t - T[i - 1].t : e.t - T.from) - (Date.now() - last))); last = Date.now(); if (e.a?.[2] === 'alt') continue; g = await game(); if (!g) { await dialogs(); if (!alive()) throw new Stop('game-exited', 'without MeguLit'); continue; }
     if (e.turn) { m = null; if (!e.set) continue;
-      const k = turns.indexOf(e); let j = await lineAt(g, k); for (let n = 0; n < 4 && j >= 0 && j < k; n++) { await advance({ text: '', rects: [] }); await sleep(WATCH); j = await lineAt(g, k); }
+      const k = turns.indexOf(e); let j = await lineAt(g, k); for (let n = 0; n < 4 && j >= 0 && j < k; n++) { if (S.advance && S.advance !== 'click') { await front(g); await desk('key', VK[S.advance]); } else await at(g, ...(S.at || [.5, .35])); await sleep(WATCH); j = await lineAt(g, k); }
       if (j !== k) { log('without: another line', k, j); e.pair.game = null; if (j > k) { skip = turns[j]; continue; } continue; } // no line of the game's own to set beside it: unknown, not 0
       if (await watch(g, e.was, [e.o[0] + g.client[0] - e.client[0], e.o[1] + g.client[1] - e.client[1]], 0).catch(() => false)) m = e; continue; }
     const a = [...e.a]; if (/click|move/.test(a[0]) && e.client) { a[1] = Math.round(g.client[0] + (a[1] - e.client[0]) * g.client[2] / e.client[2]); a[2] = Math.round(g.client[1] + (a[2] - e.client[1]) * g.client[3] / e.client[3]); }
