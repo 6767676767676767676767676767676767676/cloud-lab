@@ -254,7 +254,7 @@ async function dialogs() {
   if (S.dialog === 'none') return; // a window of the game's that only looks like a question
   for (const w of (await desk('wins')).filter(w => inside(w.path) && !w.min && (w.cls === '#32770' || w.client[2] > 120 && w.client[3] > 60 && w.client[3] < 200 && w.client[2] < 640))) {
     const n = asked[w.title] = (asked[w.title] || 0) + 1; if (n > 12) throw new Stop('dialog', w.title); log('dialog', w.title, w.cls); if (n < 4) await shot('dialog', { box: w.rect });
-    await desk('front', w.hwnd); if (n % 2 || w.cls === '#32770') await desk('key', VK[S.dialog || 'enter']); else await desk('click', w.client[0] + (w.client[2] >> 1), w.client[1] + Math.round(w.client[3] * .86)); await sleep(800);
+    await desk('front', w.hwnd); if (n > 1) { await desk('click', w.client[0] + 4, w.client[1] + 4); await sleep(300); } /* it never came to the front, and the key went elsewhere */ if (n % 2 || w.cls === '#32770') await desk('key', VK[S.dialog || 'enter']); else await desk('click', w.client[0] + (w.client[2] >> 1), w.client[1] + Math.round(w.client[3] * .86)); await sleep(800);
   }
 }
 /* A title screen that stands still: hover over the window, what lights up under the pointer is a button (not the top row: MeguLit's own capsule opens there). "Start" is the first
