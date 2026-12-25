@@ -24,6 +24,8 @@ function gap(frames) {
   if (last < 0 || last === frames.length - 1) return null; const from = frames[last + 1], i = frames.findIndex((f, k) => k > last && f.fresh.some(Boolean));
   return i < 0 ? null : Math.round(frames[i].t - from.t);
 }
+/* the moment the old line was gone */
+function emptied(frames) { let last = -1; frames.forEach((f, i) => { if (f.old.filter(Boolean).length > f.old.length * .2) last = i; }); return frames[last + 1]?.t ?? 0; }
 /* the page's changes [{ t, g: letters }] and the window's [[t, shown, x, y, [l, t, r, b, ...] or null]] (region boxes, null: whole window) as frames */
 function merge(states, windows, set) {
   const times = [...new Set([...states.map(s => s.t), ...windows.map(w => w[0])])].sort((a, b) => a - b), at = (list, t, of) => list.filter(x => of(x) <= t).pop() || list[0], from = states[0]?.t ?? 0;
@@ -32,4 +34,4 @@ function merge(states, windows, set) {
     const seen = a => open(a) && s.g.some(b => near(a, b)); return { t, old: set.old.map(seen), fresh: set.fresh.map(seen) };
   });
 }
-module.exports = { plan, blinks, gap, merge };
+module.exports = { plan, blinks, gap, emptied, merge };
