@@ -288,7 +288,7 @@ async function peekWatch() { // beside the way to the dialogue: the first line t
   }
 }
 async function firstLine(p) {
-  if (begun === 'first') await peek;
+  if (begun === 'first') await Promise.race([peek, sleep(12000)]);
   const list = (R.firsts ||= {})[begun] ||= []; if (list.length > 11 || list.some(l => l.good)) return; await sleep(900); const q = await probe(); if (q.text.startsWith(p.text)) p = q; const g = await game(), o = await origin(); if (!g) return;
   await desk('grab', 'on'); await readerVisible(false); await sleep(350); await desk('grab', 'bare'); await readerVisible(true); const on = median(await ink('on', p.rects, o)), bare = median(await ink('bare', p.rects, o));
   const paint = await cdp('/reader/', PAINT, 5000).catch(() => ''); const l = { paint, text: p.text.slice(0, 40), on, bare, good: on >= .03 && bare <= on * .4 }; list.push(l); l.shot = await shot(`${begun}-${list.length}-on`, { box: g.client, max: 1280, frame: 'on' }); l.under = await shot(`${begun}-${list.length}-under`, { box: g.client, max: 1280, frame: 'bare' }); log('first lines', begun, l); save();
