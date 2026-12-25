@@ -500,6 +500,22 @@ async function sideBySide(p, exe) {
     const { times } = await desk('watched'); if (times.length > 1) { m.pair.game = await look(m, times, g.client, 'game', press); log('without', m.pair); save(); } m = null;
   }
 }
+/* CLOUD_TURNS=black: does the game's picture go black for a moment while nobody touches it? Its right quarter, where no text is, 60 times a second:
+   first with MeguLit, then the game started without it */
+async function blackFrames(p, exe) {
+  R.black = []; const look = async who => {
+    for (let i = 0; i < 4; i++) {
+      await sleep(3000); const g = await game(); if (!g) throw new Stop('game-exited', who); const [x, y, w, h] = g.client; const T = { who, i, shot: await shot('black-' + who, { box: g.client, max: 800 }) };
+      if (await desk('watch', Math.round(x + w * .75), Math.round(y + h * .03), Math.round(w * .23), Math.round(h * .6), 6000, 0)) {
+        const { times } = await desk('watched'), v = await desk('levels'), usual = median(v), dark = v.map((n, k) => n < usual * .3 ? k : -1).filter(k => k >= 0); Object.assign(T, { frames: v.length, usual, low: Math.min(...v), at: dark.map(k => Math.round(times[k] - times[0])) });
+        if (dark.length) { await desk('pick', dark[0], 'dark'); T.dark = await shot('dark-' + who, { frame: 'dark' }); } }
+      R.black.push(T); log('black', T); save(); if (who === 'megulit') { await advance(p); p = await nextLine(p.text, 3500); } else await at(g, .5, .35);
+    } };
+  await look('megulit'); say('without MeguLit'); begun = 'alone'; clock = Date.now(); arm(LIMIT);
+  cp.spawnSync('taskkill', ['/F', '/T', '/IM', 'MeguLit.exe'], { windowsHide: true }); if (!await stopGame()) throw new Stop('restart-unread', 'the game would not close');
+  const [run, args] = S.locale !== false && x86(exe) ? localeHelper() : [exe, null]; stages.push([begun, Date.now()]); cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('alone', e.message)).unref();
+  let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } if (!g) throw new Stop('no-window', 'without MeguLit'); await sleep(6000); for (const s of S.steps || []) await step(s); await look('game');
+}
 /* Opened again and again, with MeguLit or without it: how often does the game stop answering? The sample's first steps up to its first click, then twenty seconds */
 async function opens(exe, times, start) {
   const cpu = require('node:os').cpus(); R.opens = { cpu: cpu[0]?.model.trim(), cores: cpu.length, runs: [] }; let kept = false; fs.mkdirSync(path.join(OUT, 'hang'), { recursive: true });
@@ -680,6 +696,7 @@ function finish() {
     });
     if (process.env.CLOUD_TURNS === 'looks') { say('looks'); let was = p.text; for (let i = 0; i < 7; i++) { await sleep(3500); if (isChoice(p)) { await choice(p); p = await probe(); } was = p.text; await advance(p); p = await nextLine(was, 5000); } await sleep(3500); LOOKS.on = false; return finish(); }
     if (process.env.CLOUD_TURNS === 'survey') { say('survey'); await advance(p); await sleep(3000); for (const s of S.survey || []) await step(s); return finish(); }
+    if (process.env.CLOUD_TURNS === 'black') { say('black'); await blackFrames(p, exe); return finish(); }
     if (process.env.CLOUD_TURNS === 'alone') { say('both'); await sideBySide(p, exe); return finish(); }
     if (S.loadFirst && S.load) try { say('load'); const b = begun; await loadAgain(p); begun = b; p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } // options or a fight come soon: saved on the first lines
     say('lines'); let prev = '', back = 0; const met = new Map();
