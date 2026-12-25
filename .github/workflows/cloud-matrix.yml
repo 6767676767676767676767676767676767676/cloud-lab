@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Cloud game matrix
+run-name: "Cloud matrix: ${{ inputs.ref }} (${{ inputs.samples }}) ${{ inputs.tag }}"
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch or commit of ilynthn/MeguLit to test", required: true, default: main }
+      samples: { description: "Sample numbers: S01-S04,S09 or all", required: true, default: all }
+      parallel: { description: "Machines at the same time (this account has 20)", required: true, default: "20" }
+      own_text: { description: "Also turn on MeguLit's own text output (off for players)", type: boolean, default: false }
+      fonts: { description: "Also add MS Mincho, Meiryo and the other Japanese fonts (nine minutes a machine)", type: boolean, default: false }
+      tag: { description: "Filled in by the local tool to find its own run", required: false, default: "" }
+permissions:
+  contents: read
+# Results and the sample list are private: logs carry sample numbers only, results leave encrypted.
+jobs:
+  build: # the plan is made here too: every extra job waits in the same queue as the game machines
+    name: Build MeguLit
+    runs-on: windows-2022
+    timeout-minutes: 75
+    outputs: { sha: "${{ steps.ref.outputs.sha }}", samples: "${{ steps.samples.outputs.list }}" }
+    steps:
+      - name: Harness
+        uses: actions/checkout@v4
+        with: { path: harness, sparse-checkout: tools/cloud-matrix, persist-credentials: false }
+      - id: samples
+        shell: bash
+        env: { WANTED: "${{ inputs.samples }}", CLOUD_MATRIX_SAMPLES: "${{ secrets.CLOUD_MATRIX_SAMPLES }}" }
+        run: list=$(node harness/tools/cloud-matrix/samples.cjs plan "$WANTED") && echo "list=$list" >> "$GITHUB_OUTPUT"
+      - id: ref
+        name: Commit to test, only from a branch of ilynthn/MeguLit
+        shell: bash
+        env: { REF: "${{ inputs.ref }}" }
+        run: |
+          git clone -q --bare --filter=tree:0 https://github.com/ilynthn/MeguLit refs.git && cd refs.git
+          if sha=$(git rev-parse --verify --quiet --end-of-options "refs/heads/$REF^{commit}"); then :
+          elif [[ "$REF" =~ ^[0-9a-f]{7,40}$ ]] && sha=$(git rev-parse --verify --quiet "$REF^{commit}") && [ -n "$(git branch --contains "$sha")" ]; then :
+          else echo "::error::not a branch of ilynthn/MeguLit, or a commit on one"; exit 1; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Source to test
+        uses: actions/checkout@v4
+        with: { repository: ilynthn/MeguLit, path: src, ref: "${{ steps.ref.outputs.sha }}", persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/cache/restore@v4
+        id: binaries
+        with:
+          path: |
+            src/native/*.exe
+            src/native/*.dll
+            src/native/megulithook/*.dll
+            src/MeguLit.exe
+            src/WebView2Loader.dll
+            src/build-manifest.json
+          key: cloud-matrix-${{ hashFiles('src/native/**', 'src/engine/src/**', 'src/engine/Cargo.*', 'src/services/original-engines/cx*schemes.json', 'src/desktop/src/**', 'src/desktop/build.rs', 'src/desktop/Cargo.*', 'src/desktop/tauri.conf.json', 'src/desktop/capabilities/**', 'src/web/**/*.html', 'src/web/fonts/**', 'src/Build.ps1', 'src/tools/Build.ps1', 'harness/tools/cloud-matrix/build.ps1') }}
+      - name: Compile
+        if: steps.binaries.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./harness/tools/cloud-matrix/build.ps1 -Source src
+      - uses: actions/cache/save@v4
+        if: steps.binaries.outputs.cache-hit != 'true'
+        with:
+          path: |
+            src/native/*.exe
+            src/native/*.dll
+            src/native/megulithook/*.dll
+            src/MeguLit.exe
+            src/WebView2Loader.dll
+            src/build-manifest.json
+          key: ${{ steps.binaries.outputs.cache-primary-key }}
+      - name: Put the app folder together
+        shell: pwsh
+        run: ./harness/tools/cloud-matrix/build.ps1 -Source src -Out out
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: out, retention-days: 3, if-no-files-found: error }
+  play:
+    name: "${{ matrix.sample }}"
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.parallel) }}
+      matrix: { sample: "${{ fromJSON(needs.build.outputs.samples) }}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: harness, sparse-checkout: tools/cloud-matrix, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: app, path: app }
+      - name: Prepare the machine
+        timeout-minutes: 20
+        shell: powershell
+        run: ./harness/tools/cloud-matrix/prepare-machine.ps1 -App app/MeguLit -OwnText:('${{ inputs.own_text }}' -eq 'true') -Fonts:('${{ inputs.fonts }}' -eq 'true')
+      - name: Play
+        shell: pwsh
+        timeout-minutes: 80 # a slow official site may need most of an hour, playing never more than half
+        env: { CLOUD_MATRIX_SAMPLES: "${{ secrets.CLOUD_MATRIX_SAMPLES }}" }
+        run: node harness/tools/cloud-matrix/run-sample.cjs ${{ matrix.sample }} app/MeguLit result
+      - name: Encrypt the result
+        if: always()
+        shell: pwsh
+        env: { CLOUD_MATRIX_KEY: "${{ secrets.CLOUD_MATRIX_KEY }}" }
+        run: if (Test-Path result) { node harness/tools/cloud-matrix/seal.cjs seal result ${{ matrix.sample }}.sealed }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "result-${{ matrix.sample }}", path: "${{ matrix.sample }}.sealed", retention-days: 3, compression-level: 0 }

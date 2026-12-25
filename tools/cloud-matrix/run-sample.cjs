@@ -1,0 +1,548 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/* One work on one cloud machine, the way a player does it: add the program to the library, start it in learning mode, play to
+   the dialogue, and look. Everything about the work stays in the result folder (sealed before upload); stdout carries only
+   the sample number and step names.
+     node run-sample.cjs <sample number> <MeguLit folder> <result folder>
+   What decides: pictures. The numbers here (share of standing-out pixels where the reader says its characters are) only sort
+   the results; every picture they were taken from is kept for a person to look at. */
+'use strict';
+const fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process'), crypto = require('node:crypto'), readline = require('node:readline');
+const { cdp, svc } = require('./guest/mrig.cjs');
+const installshield = require('./installshield.cjs');
+const [id, appArg, outArg] = process.argv.slice(2), APP = path.resolve(appArg), OUT = path.resolve(outArg), GAMES = path.resolve(APP, '..', 'games', id);
+const S = require('./samples.cjs').samples().find(s => s.id === id);
+for (const k of Object.keys(process.env)) if (/^CLOUD_MATRIX_/.test(k)) delete process.env[k]; // nothing started from here inherits them
+fs.mkdirSync(OUT, { recursive: true });
+const started = Date.now(), LIMIT = (S.minutes || 17) * 60000; let clock = started; const left = () => LIMIT - (Date.now() - clock); // the download does not count
+const logFile = fs.createWriteStream(path.join(OUT, 'run.log'));
+const log = (...a) => logFile.write(((Date.now() - started) / 1000).toFixed(1) + ' ' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ') + '\n');
+let now = ''; const say = step => { now = step; log('##', step); console.log(id, step); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const R = { id, engine: S.engine, verdict: '', reasons: [], steps: {}, lines: [], choices: [], shots: [] };
+const save = () => fs.writeFileSync(path.join(OUT, 'result.json'), JSON.stringify(R, null, 1));
+const why = (code, detail = '') => { if (!R.reasons.some(r => r.code === code)) R.reasons.push({ code, detail: String(detail).slice(0, 300) }); log('!!', code, detail); };
+class Stop extends Error { constructor(code, detail) { super(code); this.code = code; this.detail = detail; } }
+
+/* ---- the desktop ---- */
+let deskProc, answers = [];
+function deskStart() { deskProc = cp.spawn(path.join(__dirname, 'guest', 'desk.exe'), { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }); readline.createInterface({ input: deskProc.stdout }).on('line', l => answers.shift()?.(JSON.parse(l))); }
+const desk = (...a) => new Promise((r, j) => { const t = setTimeout(() => j(Error('desk ' + a[0] + ': no answer')), 60000); answers.push(v => { clearTimeout(t); v.error ? j(Error('desk ' + a[0] + ': ' + v.error)) : r(v.ok); }); deskProc.stdin.write(a.join('\t') + '\n'); });
+let n = 0;
+async function shot(name, { box = null, max = 0, frame = 'now' } = {}) {
+  if (frame === 'now') await desk('grab', 'now');
+  const f = String(++n).padStart(3, '0') + '-' + name + '.jpg', b = box || [0, 0, 9999, 9999];
+  await desk('save', frame, path.join(OUT, f), ...b, max); R.shots.push(f); return f;
+}
+const roots = [GAMES, path.join(path.parse(GAMES).root, 'MeguLit-Shadow')], // the second: where MeguLit starts a web game from
+   inside = p => p && roots.some(r => p.toLowerCase().startsWith(r.toLowerCase() + path.sep)); // a setup program adds the folder it installed to
+async function game() { return (await desk('wins')).filter(w => inside(w.path) && !w.min && w.client[2] >= 300 && w.client[3] >= 200 && w.cls !== '#32770').sort((a, b) => b.client[2] * b.client[3] - a.client[2] * a.client[3])[0] || null; }
+function alive() { try { return cp.execFileSync('powershell', ['-NoProfile', '-Command', "Get-Process | Where-Object Path | ForEach-Object Path"], { encoding: 'utf8' }).split(/\r?\n/).some(inside); } catch { return true; } }
+async function front(g) { if (!g.fg) await desk('front', g.hwnd); }
+async function at(g, fx, fy, button) { await front(g); await desk('click', Math.round(g.client[0] + g.client[2] * fx), Math.round(g.client[1] + g.client[3] * fy), button || 'left', S.press || 70); } // press: a game that looks at the mouse only a few times a second here
+const turnOf = require('./guest/turn.cjs');
+const VK = { enter: 0x0D, esc: 0x1B, space: 0x20, ctrl: 0x11, down: 0x28, up: 0x26, left: 0x25, right: 0x27, z: 0x5A, x: 0x58, h: 0x48 };
+
+const MENU = /Ren'Py|Unity/.test(S.engine); // a right click opens the save menu there: never sent, the log is left by turning the wheel back
+
+/* ---- MeguLit ---- */
+const [PROBE, STEADY] = ['probe.js', 'steady.js'].map(f => fs.readFileSync(path.join(__dirname, 'guest', f), 'utf8'));
+async function probe() { try { const v = await cdp('/reader/', PROBE, 8000); const p = JSON.parse(v); if (Array.isArray(p.rects)) return p; } catch { } return { text: '', rects: [], extras: [], options: [], over: [], own: [], shut: [], cls: 'NO READER', popup: false }; }
+/* MeguLit's own texts on top of each other: seen twice, so that a line just coming or going does not count */
+async function overlaps(where) {
+  if (!(await probe()).over.length) return; await sleep(700); const o = (await probe()).over; if (!o.length || (R.over ||= []).length > 5) return;
+  R.over.push({ where, pairs: o }); log('texts overlap', where, o); const g = await game(); if (g) await shot('overlap', { box: g.client });
+}
+const read = new Set(); // the lines so far, so that one shown in a log is not taken for a new one
+const body = p => p.rects.length >= 3 && /[ぁ-んァ-ヶ一-龠]/.test(p.text);
+const isChoice = p => /choices-up/.test(p.cls) || p.extras.some(e => /choice/.test(e.c)) || p.options.length > 0;
+/* the options to press: MeguLit's own, or the game's with something set beside them */
+const optionsOf = p => { const c = p.extras.filter(e => /choice/.test(e.c) && e.r.length); return c.length ? c.map(e => ({ t: e.t, r: e.r })) : p.options.map(o => ({ t: o.t, r: [[o.r[0], o.r[1], o.r[2] - o.r[0], o.r[3] - o.r[1]]] })); };
+async function origin() { const w = (await desk('wins')).find(x => x.title === 'MeguLit tools'); return w ? w.client : [0, 0, 0, 0]; }
+const median = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0;
+async function ink(frame, rects, o) { return rects.length ? desk('ink', frame, ...rects.flatMap(r => [r[0] + o[0], r[1] + o[1], r[2], r[3]])) : []; }
+const readerVisible = on => cdp('/reader/', `(document.documentElement.style.opacity=${on ? "''" : "'0'"},1)`, 5000).catch(() => 0);
+async function settle(prev, ms = 5000) { // the line on screen, once it stopped changing
+  const end = Date.now() + ms; let a = await probe(), since = Date.now();
+  while (Date.now() < end || a.text && a.text !== prev && Date.now() < Math.min(since + pause + 1200, end + 15000)) {
+    await sleep(500); const b = await probe(); if (b.text !== a.text || b.waiting !== a.waiting) since = Date.now(); else if (b.text && b.text !== prev && !b.waiting && Date.now() - since >= pause) return b; a = b; }
+  return a;
+}
+/* Some games type half a sentence, wait by themselves and go on. How long is learned from the game: a line that grew although nobody touched anything */
+let pause = S.pause || 0; const regrown = {};
+const grew = (p, q, at) => { if (!p.text || q.text.length <= p.text.length || !q.text.startsWith(p.text)) return false; pause = Math.max(pause, Math.min(6000, Date.now() - at)); log('the line went on by itself', q.text.length - p.text.length, 'waiting', pause); return true; };
+/* MeguLit's own capsule, menu, log and notices: a point there is not the game's. The capsule opens downwards under the pointer, so it keeps a margin */
+const onOwn = (p, o, x, y, m = 24) => p.own.some(r => x > r[0] + o[0] - m && x < r[0] + o[0] + r[2] + m && y > r[1] + o[1] - m && y < r[1] + o[1] + r[3] + m);
+async function shutOwn() { // a menu or log of MeguLit's that came open: its close button, like a player
+  for (let i = 0; i < 3; i++) { const p = await probe(), r = p.shut[0]; if (!r) return i; const o = await origin(); log('close MeguLit panel', r); await desk('click', r[0] + o[0] + (r[2] >> 1), r[1] + o[1] + (r[3] >> 1)); await sleep(900); }
+  if ((await probe()).shut.length) why('megulit-panel-open'); return 3;
+}
+/* a point of the game's client that lies on none of MeguLit's characters: a click there is the game's */
+function freePoint(g, p, o) {
+  const hit = (x, y) => onOwn(p, o, x, y) || [...p.rects, ...(p.cnRects || []), ...p.extras.flatMap(e => e.r)].some(r => x > r[0] + o[0] - 14 && x < r[0] + o[0] + r[2] + 14 && y > r[1] + o[1] - 14 && y < r[1] + o[1] + r[3] + 14);
+  const all = [...(S.at ? [S.at] : []), [.5, .35], [.5, .2], [.8, .45], [.2, .45], [.93, .5], [.07, .5], [.5, .55], [.5, .08]].filter(([fx, fy]) => !hit(g.client[0] + g.client[2] * fx, g.client[1] + g.client[3] * fy));
+  const inner = all.filter(q => q[0] > .1 && q[0] < .9 && q[1] > .1); return (missed && inner.length ? inner[missed % inner.length] : all[0]) || [.5, .35]; // where the last click did nothing, a player tries somewhere else
+}
+/* RPG Maker: between two talks somebody has to walk. Straight on until something is in the way, speak to it, then another way */
+const WALK = /RPG/.test(S.engine); let way = 'down';
+async function roam(prev) {
+  const turn = () => { way = ['up', 'down', 'left', 'right'].filter(d => d !== way)[Math.floor(Math.random() * 3)]; }; let p = await probe(), blocked = false; log('walk');
+  for (let k = 0; k < 45 && left() > 3 * 60000; k++) {
+    const g = await game(); if (!g) return p; await shutOwn(); await front(g); await desk('key', VK.enter); await sleep(900); p = await probe();
+    if (isChoice(p) || body(p) && p.text !== prev) return settle(prev, 2500); if (blocked || Math.random() < .2) turn();
+    await desk('grab', 'w0'); await desk('hold', VK[way], 700); await sleep(150); await desk('grab', 'w1'); blocked = await desk('diff', 'w0', 'w1', ...g.client) < .005; if (k % 15 === 14) await shot('walk', { box: g.client, max: 800, frame: 'w1' });
+  }
+  R.lost = true; return p;
+}
+const nextLine = async (prev, ms) => { const p = await settle(prev, ms); return WALK && !isChoice(p) && (!body(p) || p.text === prev) ? roam(prev) : p; };
+let missed = 0; const free = []; // the clicks meant for the game, to see at the end which of them MeguLit kept
+async function advance(p) { if (await shutOwn()) p = await probe(); const g = await game(); if (!g) return false; if (S.advance && S.advance !== 'click') { await front(g); await desk('key', VK[S.advance]); } else { const f = freePoint(g, p, await origin()); free.push([Date.now(), g.client[0] + g.client[2] * f[0], g.client[1] + g.client[3] * f[1], p.text.slice(0, 16)]); await at(g, ...f); } return true; }
+const clicks = () => { try { return fs.readFileSync(path.join(APP, 'logs', 'reader-host.log'), 'utf8').split('\n').filter(l => /"pointer":"down"/.test(l)).map(l => { try { return JSON.parse(l); } catch { return {}; } }); } catch { return []; } };
+
+/* ---- the work's files ---- */
+const curl = (args, o = {}) => cp.execFileSync('curl.exe', ['-sSfL', '--retry', '2', '--retry-delay', '20', '--connect-timeout', '30', '--max-time', '2700', '-A', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', ...args], { maxBuffer: 1 << 26, windowsHide: true, ...o });
+/* A big file from a server far away: one connection gives a third of a MB a second, four parts at once four times that. The same bytes in all; false: the plain way */
+function inParts(url, file, parts = 4) {
+  try {
+    const h = curl(['-I', url]).toString('latin1').split(/\r?\n\r?\n/).filter(b => /^HTTP/.test(b)).pop() || '', size = +(/^content-length: *(\d+)/im.exec(h) || [])[1]; if (!/^accept-ranges: *bytes/im.test(h) || !(size > 3e8)) return false;
+    const at = i => Math.floor(size * i / parts), names = Array.from({ length: parts }, (_, i) => file + '.' + i), args = ['--parallel', '--parallel-immediate', '--parallel-max', String(parts)];
+    names.forEach((f, i) => args.push(...(i ? ['--next'] : []), '-sSfL', '--retry', '3', '--retry-delay', '20', '--connect-timeout', '30', '--max-time', '2700', '-A', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', '-e', S.from || url, '-r', `${at(i)}-${at(i + 1) - 1}`, '-o', f, url));
+    cp.execFileSync('curl.exe', args, { windowsHide: true, maxBuffer: 1 << 26 }); names.forEach((f, i) => { if (fs.statSync(f).size !== at(i + 1) - at(i)) throw Error('part ' + i); });
+    const out = fs.openSync(file, 'w'), b = Buffer.alloc(1 << 24); try { for (const f of names) { const fd = fs.openSync(f, 'r'); for (let n; (n = fs.readSync(fd, b, 0, b.length, null)) > 0;) fs.writeSync(out, b, 0, n); fs.closeSync(fd); fs.rmSync(f); } } finally { fs.closeSync(out); } return true;
+  } catch (e) { log('in parts', String(e.stderr || e.message).trim().slice(0, 160)); return false; }
+}
+function fetchSample() {
+  const dir = path.join(APP, '..', 'dl'); fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, id + (S.ext || '.bin')), jar = path.join(dir, 'jar'); let url = S.url;
+  if (S.page) { const m = new RegExp(S.link).exec(curl(['-b', jar, '-c', jar, S.page]).toString('utf8')); if (!m) throw new Stop('download', 'no link on the page'); url = new URL(m[1].replace(/&amp;/g, '&'), S.page).href; }
+  if (S.itch) { // the store page's own free download: its token, then a link that lives a minute
+    const h = curl(['-b', jar, '-c', jar, S.itch.page]).toString('utf8'), un = t => t.replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#0?39;/g, "'").replace(/&#43;/g, '+');
+    const tok = /csrf_token" value="([^"]*)"/.exec(h), up = [...h.matchAll(/data-upload_id="(\d+)"/g)].find(m => { const t = /title="([^"]+)"/.exec(h.slice(m.index, m.index + 900)); return t && un(t[1]) === S.itch.file; });
+    if (!tok || !up) throw new Stop('download', 'the file is not on the page');
+    url = JSON.parse(curl(['-b', jar, '-c', jar, '-e', S.itch.page, '--data-urlencode', 'csrf_token=' + un(tok[1]), `${S.itch.page}/file/${up[1]}?source=view_game&as_props=1`]).toString('utf8')).url;
+  }
+  if (!S.page && !S.itch && inParts(url, file)) { /* here already */ } else
+  for (let i = 0; ; i++) try { curl(['-b', jar, '-c', jar, '-e', S.page || S.from || url, ...(i ? ['-C', '-'] : []), '-o', file, url]); break; } catch (e) { // a broken connection goes on where it stopped
+    log('curl', e.status, String(e.stderr || '').trim().slice(0, 160)); if (i > 4 || ![18, 28, 52, 55, 56, 92].includes(e.status)) throw new Stop('download', 'curl ' + e.status); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000); }
+  const h = crypto.createHash('sha256'), fd = fs.openSync(file, 'r'), b = Buffer.alloc(1 << 22); for (let k; (k = fs.readSync(fd, b, 0, b.length, null)) > 0;) h.update(b.subarray(0, k)); fs.closeSync(fd);
+  R.file = { sha256: h.digest('hex'), size: fs.statSync(file).size }; log('file', R.file);
+  if (S.sha256 && S.sha256 !== R.file.sha256) throw new Stop('download', 'the file is not the listed one any more');
+  return file;
+}
+const seven = 'C:\\Program Files\\7-Zip\\7z.exe';
+const extract = (file, to) => { const head = Buffer.alloc(2), d = fs.openSync(file, 'r'); fs.readSync(d, head, 0, 2, 0); fs.closeSync(d); const zip = head.toString() === 'PK'; // only a zip has names in a code page
+  const r = cp.spawnSync(seven, ['x', '-y', '-bso0', '-bsp0', ...(zip ? ['-mcp=932'] : []), '-o' + to, file], { encoding: 'utf8', windowsHide: true }); log('7z', r.status, (r.stderr || '').slice(0, 400)); if (!zip) japanese(to); return r.status === 0 || r.status === 1; };
+// An LZH (also inside a self-extractor) keeps its names in the author's code page, 7-Zip reads them in this machine's: "ƒeƒXƒg" is テスト
+const western = new Map([...Array(256).keys()].map(i => [new TextDecoder('windows-1252').decode(Uint8Array.of(i)), i]));
+function japanName(n) { const b = [...n].map(c => western.get(c)); if (!/[^\0-\x7f]/.test(n) || b.includes(undefined)) return n; try { return new TextDecoder('shift_jis', { fatal: true }).decode(Uint8Array.from(b)); } catch { return n; } }
+function japanese(d) { for (const e of fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }) : []) { const f = path.join(d, e.name), n = japanName(e.name); if (e.isDirectory()) japanese(f); if (n !== e.name && !/[\\/]/.test(n)) fs.renameSync(f, path.join(d, n)); } }
+function walk(d, out = [], depth = 0) { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) { if (depth < 8) walk(f, out, depth + 1); } else out.push({ f, size: fs.statSync(f).size, depth }); } return out; }
+const wild = p => new RegExp('^' + p.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i');
+// not fs.cpSync: Node 22 crashes in it on Japanese paths
+function copy(a, b, max = Infinity) { const st = fs.statSync(a); if (st.isDirectory()) { fs.mkdirSync(b, { recursive: true }); for (const n of fs.readdirSync(a)) copy(path.join(a, n), path.join(b, n), max); } else if (st.size < max) { fs.mkdirSync(path.dirname(b), { recursive: true }); fs.copyFileSync(a, b); } }
+// The usual installer makers, told apart by their own marks, each with its own silent switches
+function install(exe, dir) {
+  const b = Buffer.alloc(3 << 20), d = fs.openSync(exe, 'r'), n = fs.readSync(d, b, 0, b.length, 0), s = b.toString('latin1', 0, n); fs.closeSync(d);
+  const kind = /Inno Setup/.test(s) ? 'inno' : /NullsoftInst|Nullsoft Install/.test(s) ? 'nsis' : /InstallShield/.test(s) ? 'installshield' : '';
+  const args = S.silent ? S.silent.map(a => a.replace('{dir}', dir)) : { inno: ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', `/DIR="${dir}"`], nsis: ['/S', '/D=' + dir], installshield: ['/s', `/v"/qn INSTALLDIR=\\"${dir}\\""`] }[kind];
+  log('installer', path.basename(exe), kind || 'unknown'); if (!args) return false; const old = new Set(programs());
+  const r = cp.spawnSync(exe, args, { cwd: path.dirname(exe), timeout: 600000, windowsVerbatimArguments: true }); log('installer', r.status, String(r.error || '')); if (fs.existsSync(dir)) return true;
+  // some keep to their own folder whatever they are told: brought here, where the rest looks for it
+  const own = programs().filter(p => !old.has(p)).filter((p, _, all) => !all.some(q => p.startsWith(q + path.sep))); log('installer went to', own); own.forEach(p => copy(p, path.join(dir, path.basename(p)))); return own.length > 0;
+}
+const programs = () => { const dirs = d => { try { return fs.readdirSync(d, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => path.join(d, e.name)); } catch { return []; } }; return ['C:\\Program Files (x86)', 'C:\\Program Files'].flatMap(dirs).flatMap(d => [d, ...dirs(d)]); };
+const find = (files, p) => files.find(x => wild(p).test(path.relative(GAMES, x.f)) || wild(p).test(path.basename(x.f)));
+function unpack(file) {
+  fs.mkdirSync(GAMES, { recursive: true });
+  if (S.install && !S.inner) { const x = file.replace(/\.\w+$/, '.exe'); fs.renameSync(file, x); if (!install(x, path.join(GAMES, 'installed'))) throw new Stop('unpack', 'installer'); fs.rmSync(x, { force: true }); }
+  else if (!extract(file, GAMES)) throw new Stop('unpack');
+  let files = walk(GAMES);
+  if (S.inner) { // an archive or installer inside the archive
+    const x = find(files, S.inner); if (!x) throw new Stop('unpack', 'inner ' + S.inner);
+    if (installshield.installer(x.f)) log('installshield', installshield.unpack(x.f, path.join(GAMES, 'installed'))); // its files, without running it
+    else if (S.install) { if (!install(x.f, path.join(GAMES, 'installed'))) throw new Stop('unpack', 'installer'); }
+    else if (!extract(x.f, path.join(GAMES, 'installed'))) throw new Stop('unpack', 'inner');
+    files = walk(GAMES).filter(y => y.f !== x.f);
+  }
+  (S.add || []).forEach((url, i) => { const f = path.join(APP, '..', 'dl', `${id}-${i}.bin`); curl(['-o', f, url]); if (!extract(f, GAMES)) throw new Stop('unpack', 'add ' + i); fs.rmSync(f); });
+  if (S.copy) { // parts of an engine's package put where a game has them
+    const all = fs.readdirSync(GAMES, { recursive: true }).map(String).sort((x, y) => x.length - y.length);
+    for (const [from, to] of S.copy) { const x = all.find(p => wild(from).test(p.replace(/\\/g, '/'))); if (!x) throw new Stop('unpack', 'no ' + from); copy(path.join(GAMES, x), path.join(GAMES, to)); }
+  }
+  for (const w of S.files || []) { // an engine's own free package plus a short script written for the test
+    const f = path.join(GAMES, w.path); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, w.base64 ? Buffer.from(w.base64, 'base64') : w.text);
+  }
+  if (S.files || S.copy) files = walk(GAMES);
+  fs.writeFileSync(path.join(OUT, 'files.txt'), files.map(x => x.size + '\t' + path.relative(GAMES, x.f)).join('\n'));
+  const x = S.exe ? find(files, S.exe) : files.filter(x => /\.exe$/i.test(x.f) && !/unins|setup|install|config|conf\.|設定|update|crash|notification_helper|redist|patch|readme|dxweb|python|pythonw|zsync|oggdec|elevate|launcher|^Light(?:Tests|Editor)\.|^start\.exe|startmenu|tests?\.exe/i.test(path.basename(x.f)) && x.size > 4096 && !/__MACOSX/.test(x.f)).sort((a, b) => a.depth - b.depth || b.size - a.size)[0];
+  if (!x) throw new Stop('no-program'); log('program', path.relative(GAMES, x.f)); return x.f;
+}
+
+/* These machines have no graphics card: a game on NW.js that needs WebGL draws with the software renderer it ships. Only this copy's own settings file */
+function softwareDrawing(exe) {
+  const d = path.dirname(exe), f = path.join(d, 'package.json'), has = p => fs.existsSync(path.join(d, p)); if (!has('nw.dll') || !has('package.json')) return;
+  const args = has('vk_swiftshader.dll') ? '--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist' : has('swiftshader') ? '--use-gl=swiftshader --ignore-gpu-blacklist --ignore-gpu-blocklist' : ''; if (!args) return log('no software renderer in the package');
+  const j = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); j['chromium-args'] = `${j['chromium-args'] || ''} ${args}`.trim(); fs.writeFileSync(f, JSON.stringify(j, null, 2)); log('software drawing', j['chromium-args']);
+}
+/* An official runtime the work asks for (RPG Maker's RTP), installed with its own silent switches */
+function runtimes() {
+  (S.before || []).forEach((b, i) => {
+    const dir = path.join(APP, '..', 'dl', 'before' + i), f = dir + path.extname(new URL(b.url).pathname); fs.mkdirSync(dir, { recursive: true }); curl(['-o', f, b.url]);
+    const x = /\.zip$/i.test(f) ? extract(f, dir) && walk(dir).find(x => wild(b.run).test(path.basename(x.f)))?.f : f; if (!x) throw new Stop('unpack', 'runtime ' + i);
+    const p = cp.spawnSync(x, b.args || ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-'], { cwd: path.dirname(x), timeout: 300000, windowsVerbatimArguments: true }); log('runtime', p.status, String(p.error || ''));
+  });
+}
+/* An old setup program that only works on a Japanese Windows: MeguLit's own copy of Locale Emulator starts it, from a path without Japanese in it */
+function japaneseStart(file) {
+  const dir = path.join(APP, '..', 'dl', 'le'); if (!extract(path.join(APP, 'cache', 'Locale.Emulator.2.5.0.1.zip'), dir)) throw new Stop('unpack', 'locale helper');
+  const at = walk(dir).find(x => /^LEInstaller\.exe$/i.test(path.basename(x.f))).f; // two of its libraries are inside its installer
+  cp.execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(APP, 'core', 'extract-locale.ps1'), '-Installer', at, '-OutputDirectory', path.dirname(at)], { windowsHide: true });
+  const le = walk(dir).find(x => /^LEProc\.exe$/i.test(path.basename(x.f))).f, id = '6f2b0a52-7d11-4b7e-9d0a-1c5f0c7a9e21';
+  fs.writeFileSync(path.join(path.dirname(le), 'LEConfig.xml'), `<?xml version="1.0" encoding="utf-8"?><LEConfig><Profiles><Profile Name="Japanese" Guid="${id}" MainMenu="false"><Parameter></Parameter><Location>ja-JP</Location><Timezone>Tokyo Standard Time</Timezone><RunAsAdmin>false</RunAsAdmin><RedirectRegistry>true</RedirectRegistry><IsAdvancedRedirection>false</IsAdvancedRedirection><RunWithSuspend>false</RunWithSuspend></Profile></Profiles></LEConfig>`);
+  const plain = path.join(GAMES, 'setup'); fs.renameSync(path.dirname(file), plain); return [le, ['-runas', id, path.join(plain, path.basename(file))], plain];
+}
+/* A setup program with its own pictures and no silent switch: its windows are answered like a player does, Enter first, then its buttons */
+async function wizard(file) {
+  const old = new Set((await desk('wins')).map(w => w.hwnd)), s = S.wizard === true ? { f: file } : find(walk(GAMES), S.wizard); if (!s) throw new Stop('unpack', 'no ' + S.wizard);
+  const name = path.basename(S.exe), look = (d, depth) => { try { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.isFile() && wild(name).test(e.name)) return path.join(d, e.name); if (e.isDirectory() && depth && !/^(Windows|\$.*|ProgramData|hostedtoolcache|Microsoft.*|a)$/i.test(e.name)) { const f = look(path.join(d, e.name), depth - 1); if (f) return f; } } } catch { } return null; };
+  const [run, args, cwd] = S.wizardJapanese ? japaneseStart(s.f) : [s.f, [], path.dirname(s.f)]; cp.spawn(run, args, { cwd, stdio: 'ignore', detached: true }).on('exit', c => log('setup exit', c)).on('error', e => log('setup error', e.message)).unref(); let quiet = 0, seen = false, last = '';
+  const ran = new Set(); // it may go on from a copy of itself in another folder
+  for (let i = 0, k = 0; i < 100 && quiet < (seen ? 5 : 20); i++) {
+    await sleep(3000); const w = (await desk('wins')).filter(w => !old.has(w.hwnd) && !w.min && w.client[2] > 120 && w.client[3] > 40 && !/\\(explorer|MeguLit|msedgewebview2)\.exe$/i.test(w.path)); if (!w.length) { if (!quiet++) log('setup: no window', (await desk('wins')).filter(w => !old.has(w.hwnd)).map(w => [w.title, w.cls, w.client, w.min, w.path])); continue; } quiet = 0; seen = true; for (const x of w) ran.add(x.path);
+    const g = w.find(x => x.cls === '#32770') || w[0], key = g.hwnd + g.title; await desk('front', g.hwnd); await desk('grab', 'setup');
+    const same = key === last && await desk('diff', 'setup', 'setup-old', ...g.client) < .003; await desk('grab', 'setup-old'); last = key; if (!same) { k = 0; if (i < 60) await shot('setup', { box: g.rect, max: 700, frame: 'setup' }); }
+    const step = (S.wizardSteps || [])[0]; if (step) { S.wizardSteps.shift(); log('setup step', step); const [c, a, b] = step.split(' '); if (c === 'c') await desk('click', Math.round(g.client[0] + g.client[2] * a), Math.round(g.client[1] + g.client[3] * b)); else if (c === 'k') await desk('key', VK[a]); else if (c === 'w') await sleep(a * 1000); continue; }
+    if (S.wizardSteps && i % 4 === 3 && !w.some(x => x.cls === '#32770') && ['C:\\', 'D:\\'].some(d => look(d, 5))) break; // back at a menu that stays open, the game is there
+    if (++k % 3 === 2) await desk('key', VK.enter); else if (k % 9 === 0) { scans = 0; await pressButton(g); }
+  }
+  const x = ['C:\\', 'D:\\'].map(d => look(d, 5)).find(Boolean); log('installed', x || 'nothing'); if (!x) throw new Stop('unpack', 'setup'); roots.push(path.dirname(x));
+  // some engines run once at a time and their setup program counts: it goes before the game starts
+  cp.spawnSync('powershell', ['-NoProfile', '-Command', `Get-Process | Where-Object { $_.Path -and ($_.Path.StartsWith($env:SETUP_AT, 'OrdinalIgnoreCase') -or $env:SETUP_IS.Split('|') -contains $_.Path) } | Stop-Process -Force`], { env: { ...process.env, SETUP_AT: cwd + path.sep, SETUP_IS: [...ran].join('|') } }); return x;
+}
+
+const x86 = f => { const b = Buffer.alloc(4096), d = fs.openSync(f, 'r'); fs.readSync(d, b, 0, 4096, 0); fs.closeSync(d); const p = b.readUInt32LE(60); return p < 4090 && b.readUInt16LE(p + 4) === 0x14C; };
+
+/* ---- MeguLit starts from a one-shot task: this desktop session, a clean environment, no secrets ---- */
+function startTask(args) {
+  const task = 'cloud-matrix-up', file = path.join(APP, '..', 'up.cmd'), out = path.join(APP, '..', 'up.txt');
+  fs.writeFileSync(file, `@echo off\r\nset RENPY_PERFORMANCE_TEST=0\r\n"${process.execPath}" "${path.join(__dirname, 'guest', 'mrig.cjs')}" ${args.map(a => `"${a}"`).join(' ')} > "${out}" 2>&1\r\n`);
+  const ps = `$ErrorActionPreference='Stop'; $a=New-ScheduledTaskAction -Execute cmd.exe -Argument '/c "${file}"'; $p=New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\\$env:USERNAME" -LogonType Interactive -RunLevel Limited; $s=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries; Register-ScheduledTask -TaskName ${task} -Action $a -Principal $p -Settings $s -Force | Out-Null; Start-ScheduledTask -TaskName ${task}; Start-Sleep 1; $n=0; while ((Get-ScheduledTask -TaskName ${task}).State -eq 'Running' -and $n++ -lt 240) { Start-Sleep -Milliseconds 500 }`;
+  cp.execFileSync('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true }); const t = fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : ''; log('up:', t.trim()); return /^up /m.test(t);
+}
+const call = async (action, p) => { const v = String(await svc(action, p)); log('svc', action, v.slice(0, 1200)); if (/^(ERR|TIMEOUT|NO PAGE)/.test(v)) throw new Stop('megulit-' + action, v); try { return JSON.parse(v); } catch { return v; } };
+
+/* Did not start: the same program without MeguLit tells the machine's fault from MeguLit's */
+async function alone(exe) {
+  if ((await desk('wins')).some(w => inside(w.path))) return; let code = 'running'; const p = cp.spawn(exe, [], { cwd: path.dirname(exe), stdio: 'ignore' }); p.on('exit', c => code = c); p.on('error', e => code = e.message);
+  let seen = []; for (let i = 0; i < 24 && code === 'running'; i++) { await desk('grab', 'alone'); const w = (await desk('wins')).filter(w => inside(w.path)); if (w.length) seen = w.map(w => [w.title, w.cls, w.client]); await sleep(500); }
+  R.alone = { exit: code, windows: seen }; log('alone', R.alone); await shot('alone', { max: 1280, frame: 'alone' }); p.kill();
+}
+
+/* ---- playing ---- */
+async function step(line) { // the sample's own way to the dialogue: "c .5 .6" click, "r" right click, "k enter", "h ctrl 3" hold, "w 5" wait
+  const [k, a, b] = line.trim().split(/\s+/), g = await game(); log('step', line, await desk('pointer'));
+  if (k === 'w') await sleep(a * 1000); else if (!g) return;
+  else if (k === 'c') await at(g, +a, +b); else if (k === 'r') await at(g, +a || .5, +b || .5, 'right');
+  else if (k === 'k') { await front(g); await desk('key', VK[a]); } else if (k === 'h') { await front(g); await desk('hold', VK[a], b * 1000); }
+  if (k !== 'w') { await sleep(1200); log('pointer', await desk('pointer')); }
+  await shot('step-' + k, { max: 800 });
+}
+const asked = {}; // a question box, or a small window before the game's own (windowed or full screen): Enter, then its lowest button
+async function dialogs() {
+  if (S.dialog === 'none') return; // a window of the game's that only looks like a question
+  for (const w of (await desk('wins')).filter(w => inside(w.path) && !w.min && (w.cls === '#32770' || w.client[2] > 120 && w.client[3] > 60 && w.client[3] < 200 && w.client[2] < 640))) {
+    const n = asked[w.title] = (asked[w.title] || 0) + 1; if (n > 12) throw new Stop('dialog', w.title); log('dialog', w.title, w.cls); if (n < 4) await shot('dialog', { box: w.rect });
+    await desk('front', w.hwnd); if (n % 2 || w.cls === '#32770') await desk('key', VK[S.dialog || 'enter']); else await desk('click', w.client[0] + (w.client[2] >> 1), w.client[1] + Math.round(w.client[3] * .86)); await sleep(800);
+  }
+}
+/* A title screen that stands still: hover over the window, what lights up under the pointer is a button (not the top row: MeguLit's own capsule opens there). "Start" is the first
+   one, top to bottom and left to right, so they are tried in that order; the ones tried before are left alone. */
+const tried = []; let scans = 0, lit = [];
+/* looks like options: at least two of them in line, away from the edges and the text box's own row of small buttons */
+const asOptions = l => { const m = l.filter(q => q[0] > .12 && q[0] < .88 && q[1] > .1 && q[1] < .74); return m.some((a, i) => m.slice(i + 1).some(b => Math.abs(a[0] - b[0]) < .08 || Math.abs(a[1] - b[1]) < .04)); };
+async function pressButton(g) {
+  if (scans++ > 6) return false;
+  await shutOwn(); await front(g); const o = await origin(), [X, Y, W, H] = g.client, cols = 14, rows = 14, hot = [];
+  await desk('move', X + 3, Y + 3); await sleep(400); await desk('grab', 'still'); await sleep(300); await desk('grab', 'still2');
+  const own = await probe(); // with the pointer away, so the capsule is as small as it gets
+  const box = (fx, fy) => { const w = Math.round(W * .16), h = Math.round(H * .08); return [Math.max(X, Math.round(X + W * fx - w / 2)), Math.max(Y, Math.round(Y + H * fy - h / 2)), w, h]; };
+  for (let r = 1; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const fx = (c + .5) / cols, fy = (r + .5) / rows, b = box(fx, fy), x = Math.round(X + W * fx), y = Math.round(Y + H * fy); if (onOwn(own, o, x, y)) continue; await desk('move', x, y); await sleep(90); await desk('grab', 'hover');
+    const d = await desk('diff', 'still', 'hover', ...b) - await desk('diff', 'still', 'still2', ...b); if (d > .02 && !hot.some(q => Math.abs(q[0] - fx) < .13 && Math.abs(q[1] - fy) < .05)) hot.push([fx, fy, d]);
+  }
+  log('buttons', hot); lit = hot; const next = hot.find(q => !tried.some(t => Math.abs(t[0] - q[0]) < .05 && Math.abs(t[1] - q[1]) < .04)); if (!next) return false;
+  tried.push(next); await shot('button', { box: g.client, max: 800, frame: 'still' }); await at(g, next[0], next[1]); await sleep(2500); return true;
+}
+async function reachText() {
+  for (const s of S.steps || []) await step(s);
+  scans = 0; tried.length = 0; let last = '', seen = 0, gone = 0, still = 0, changed = 0;
+  for (let i = 0; i < (S.tries || 70) && left() > 6 * 60000; i++) {
+    await dialogs(); await shutOwn(); const g = await game();
+    if (!g) { if (!alive() && ++gone >= 3) throw new Stop('game-exited'); await sleep(1500); continue; } gone = 0;
+    const p = await probe();
+    if (body(p) && p.text !== last) { log('text', p.text); last = p.text; if (++seen >= 2) return p; }
+    await desk('grab', 'now'); still = i && await desk('diff', 'now', 'before', ...g.client) < .004 ? still + 1 : 0; if (!still) changed++; await desk('grab', 'before');
+    if (still < 2 || i % 6 === 0) await shot('way', { box: g.client, max: 800, frame: 'now' });
+    if (still >= 3) { // also when a title's own labels were read as a line
+      seen = 0; still = 0; for (const s of S.whenStill || []) await step(s); if (await pressButton(g)) continue; if (!MENU) { await at(g, .5, .5, 'right'); await sleep(1500); } }
+    if (seen) await advance(p); else if (i % 3 === 2) { await front(g); await desk('key', VK.enter); } else await at(g, ...(p.rects.length ? freePoint(g, p, await origin()) : S.at || [.5, .5]));
+    await sleep(2000);
+  }
+  if (seen) return probe();
+  throw new Stop('no-text', `the picture changed ${changed} times`);
+}
+const TRANSLATED = s => !!s && !/翻译暂不可用|暂时无法翻译|翻译中/.test(s);
+async function inspect(i, prev, again = 0) {
+  const p = await settle(prev), at = Date.now(), g = await game(), o = await origin(), L = { i, text: p.text, n: p.rects.length, cls: p.cls }; R.lines.push(L); read.add(p.text);
+  if (!g) throw new Stop('game-exited');
+  if (!p.text) { L.bad = 'no line'; await shot(`line${i}-none`, { box: g.client }); return p; }
+  await desk('move', g.client[0] + g.client[2] - 6, g.client[1] + 6); await sleep(250);
+  for (let t = 0, q = p; ; t++) { L.cn = q.cn; if (TRANSLATED(q.cn) || t > 9) break; await sleep(600); q = await probe(); if (q.text !== p.text) break; } // the translation comes from the network
+  await overlaps('line' + i); await desk('grab', 'on'); await readerVisible(false); await sleep(350); await desk('grab', 'bare'); await readerVisible(true);
+  await shot(`line${i}-on`, { box: g.client, frame: 'on' }); await shot(`line${i}-reader-hidden`, { box: g.client, frame: 'bare' });
+  const [on, bare] = [await ink('on', p.rects, o), await ink('bare', p.rects, o)]; L.on = median(on); L.bare = median(bare);
+  L.outside = p.rects.filter(r => r[2] <= 0 || r[0] + o[0] < g.client[0] - 4 || r[1] + o[1] < g.client[1] - 4 || r[0] + r[2] + o[0] > g.client[0] + g.client[2] + 4 || r[1] + r[3] + o[1] > g.client[1] + g.client[3] + 4).length;
+  L.stale = p.extras.filter(e => /place-line/.test(e.c)).map(e => e.t.slice(0, 20)); L.box = p.rects[0]; L.ruby = p.ruby;
+  if (again < 2 && grew(p, await probe(), at)) { R.lines.pop(); return inspect(i, prev, again + 1); } return p;
+}
+async function learningOff(p) { // Alt+H: the game's own picture, then MeguLit's again
+  const g = await game(), o = await origin(); await front(g); await desk('key', VK.h, 'alt'); await sleep(1500); await desk('grab', 'off'); await shot('learning-off', { box: g.client, frame: 'off' });
+  const q = await probe(); R.off = { ink: median(await ink('off', p.rects, o)), on: median(await ink('on', p.rects, o)), diff: await desk('diff', 'on', 'off', ...g.client), cls: q.cls, showed: p.ruby > 0 || TRANSLATED(p.cn) }; // without either, the two pictures are meant to be the same
+  await desk('key', VK.h, 'alt'); await sleep(1800); await desk('grab', 'again'); R.off.diff = Math.max(R.off.diff, await desk('diff', 'off', 'again', ...g.client)); await shot('learning-on-again', { box: g.client, frame: 'again' }); /* the translation may have come only after the first picture */ const b = await probe(); R.off.back = b.text === p.text;
+  if (!R.off.back && !regrown.off && b.text.startsWith(p.text)) { regrown.off = 1; R.off = null; log('the line grew meanwhile: once more on the next one'); }
+}
+/* The word card goes by its own ×, never by a key: where the game takes Esc as "open the settings", everything after it was judged on that screen */
+async function shutCard() {
+  for (let i = 0; i < 4; i++) {
+    const p = await probe(); if (!p.card && !p.popup) return; const o = await origin(); log('close card', p.cardX);
+    if (p.cardX) await desk('click', p.cardX[0] + o[0] + (p.cardX[2] >> 1), p.cardX[1] + o[1] + (p.cardX[3] >> 1)); await sleep(900);
+  }
+  const p = await probe(); if (p.card || p.popup) { why('card-open'); await shot('card-open'); }
+}
+async function clickWord(p) {
+  const chars = [...p.text], k = chars.findIndex((c, i) => /[一-龠]/.test(c) && p.rects[i]), i = k < 0 ? 0 : k, g = await game(), o = await origin(), r = p.rects[i]; if (!r) return;
+  await front(g); await desk('click', r[0] + o[0] + (r[2] >> 1), r[1] + o[1] + (r[3] >> 1)); let q; for (let t = 0; t < 8; t++) { await sleep(600); q = await probe(); if (q.popup) break; }
+  await sleep(1200); await shot('word'); R.word = { at: i, char: chars[i], popup: !!q.popup, sameLine: q.text === p.text };
+  await shutCard(); if (!R.word.sameLine && !regrown.word && q.text.startsWith(p.text)) { regrown.word = 1; R.word = null; log('the line grew meanwhile: once more on the next one'); }
+}
+/* The log opened while options are up: out of it again, the line above them and the options both have to be back */
+async function logAtChoice(p) {
+  const g = await game(), look = q => ({ text: q.text, cn: TRANSLATED(q.cn), items: optionsOf(q).map(e => e.t) }), rest = () => desk('move', g.client[0] + g.client[2] - 6, g.client[1] + g.client[3] - 6), same = (m, n) => desk('diff', m, n, ...g.client);
+  for (let k = 0; k < 8 && !TRANSLATED(p.cn); k++) { await sleep(700); p = await probe(); } await rest(); await sleep(600); await desk('grab', 'c0'); const C = R.choiceLog = { before: look(p) }; await shot('choice-before-log', { box: g.client, frame: 'c0' });
+  for (let k = 0; k < 3; k++) { await desk('wheel', 1); await sleep(300); } for (let k = 0; k < 8; k++) { await sleep(900); await desk('grab', 'c1'); C.opened = await same('c0', 'c1'); if (C.opened > .004) break; } if (C.opened <= .004) return;
+  await sleep(900); await shot('choice-log', { box: g.client }); const near = Math.max(.002, C.opened * .15), back = async () => { await rest(); await sleep(1300); await desk('grab', 'c1'); C.left = await same('c0', 'c1'); return C.left <= near; }; let ok = false;
+  for (let k = 0; k < 6 && !ok; k++) { await desk('grab', 'c2'); await desk('wheel', -1); ok = await back(); if (!ok && await same('c2', 'c1') < .001) break; }
+  if (!ok) { await at(g, .5, .9, 'right'); for (let k = 0; k < 3 && !ok; k++) ok = await back(); }
+  await shot('choice-after-log', { box: g.client }); C.after = look(await probe()); log('choice log', C);
+}
+async function choice(p) {
+  if (S.choiceLog && !R.choiceLog) { await logAtChoice(p); p = await probe(); }
+  const g = await game(), o = await origin(); let s = await probe(); for (let k = 0; k < 10 && !(s.options.length && s.options.every(q => TRANSLATED(q.cn))); k++) { await sleep(600); s = await probe(); } /* the options' translations come later */ if (isChoice(s)) p = s; const c = optionsOf(p); await overlaps('choice'); await shot('choice', { box: g.client });
+  await readerVisible(false); await sleep(350); await shot('choice-reader-hidden', { box: g.client }); await readerVisible(true);
+  const C = { items: c.map(e => e.t), options: p.options, cls: p.cls, cn: p.cn }; log('options', p.options); R.choices.push(C); if (!c.length) return;
+  const r = c[0].r[c[0].r.length >> 1]; await desk('click', r[0] + o[0] + (r[2] >> 1), r[1] + o[1] + (r[3] >> 1)); await sleep(1800); const q = await probe(); C.taken = !isChoice(q); await shot('choice-after', { box: g.client });
+}
+/* Ten lines in a row turned like a player does, with every frame of the reader page watched */
+/* One turn of the page, looked at 60 times a second: letters that stay must not leave for even one picture, and between two pages the box may not stand empty
+   for more than two frames. By pictures of the screen where the machine takes them fast enough; elsewhere by the page's own frames and the shape of MeguLit's window. */
+const PAGE = { take: async () => { try { return JSON.parse(await cdp('/reader/', 'window.__cloudSteady.take()', 5000)); } catch { return []; } } }, WATCH = 2600, EMPTY = 34; // two frames
+async function watch(g, letters, o, hwnd) { // letters in page coordinates; false: nothing to look at
+  if (!letters.length) return false; const top = Math.min(...letters.map(a => a[2])) + o[1], end = Math.max(...letters.map(a => a[2] + a[4])) + o[1], h = median(letters.map(a => a[4])), y = Math.max(g.client[1], Math.round(top - h * 2)), Y = Math.min(g.client[1] + g.client[3], Math.round(end + h * 5));
+  return desk('watch', g.client[0], y, g.client[2], Y - y, WATCH, hwnd);
+}
+const cells = (list, o) => list.flatMap(a => [a[1] + o[0], a[2] + o[1], a[3], a[4]].map(Math.round));
+async function pictures(set, o, times) { // what the screen showed, as frames; letters too flat to tell are left out, and those not there at the start or, if they stay, at the end
+  const old = set.old.length ? await desk('seen', 'first', ...cells(set.old, o)) : [], fresh = set.fresh.length ? await desk('seen', 'last', ...cells(set.fresh, o)) : [], end = old.length - 1;
+  const keep = set.old.map((_, i) => i).filter(i => old[0][i] === '1' && (!set.same || old[end][i] === '1')), kept = set.fresh.map((_, i) => i).filter(i => fresh[0][i] !== '-');
+  return times.map((t, k) => ({ t, old: keep.map(i => old[k][i] === '1'), fresh: kept.map(i => fresh[k][i] === '1') }));
+}
+async function turn(p, go) {
+  const g = await game(), w = (await desk('wins')).find(x => x.title === 'MeguLit tools'), o = w ? w.client : [0, 0, 0, 0], was = (await PAGE.take()).pop()?.g || []; let on = false; try { on = !!g && await watch(g, was, o, w ? w.hwnd : 0); } catch (e) { log('watch', e.message); }
+  if (on) await sleep(150); const q = await go(); if (!on) return q;
+  try {
+    const { times, windows } = await desk('watched'), end = times[times.length - 1], states = (await PAGE.take()).filter(s => s.t <= end), now = states[states.length - 1]?.g || []; if (times.length < 2 || !now.length) return q;
+    const set = turnOf.plan(was, now), steps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b), step = steps[steps.length >> 1], fast = step <= 17.5 && steps[Math.floor(steps.length * .9)] <= 25;
+    const A = await pictures(set, o, times), B = turnOf.merge(states, windows, set), T = { line: q.text.slice(0, 16), same: set.same, by: fast ? 'screen' : 'page', step: Math.round(step * 10) / 10 }, of = f => set.same ? { blinks: turnOf.blinks(f).map(({ t, ...b }) => ({ at: Math.round(t - times[0]), ...b })) } : { gap: turnOf.gap(f) };
+    T.screen = of(A); T.page = of(B); const s = T[T.by]; if (set.same) T.blinks = s.blinks.length ? s.blinks : T.screen.blinks; /* a slow camera may miss one, but what it saw was there */ else T.gap = s.gap ?? T.page.gap;
+    (R.turns ||= []).push(T); if (T.blinks?.length || T.gap > EMPTY) { log('turn', T); if (R.turns.filter(x => x.shot).length < 6) { const at_ = T.blinks?.length ? T.blinks[0].at : A.find((f, i) => i && !f.old.some(Boolean))?.t - times[0]; if (at_ >= 0) { const k = times.findIndex(t => t - times[0] >= at_ - 1); await desk('pick', Math.max(0, k), 'turn-now'); T.shot = await shot(T.blinks?.length ? 'blink' : 'empty', { frame: 'turn-now' }); } } }
+  } catch (e) { log('turn', e.message); } return q;
+}
+async function steady(p) {
+  await cdp('/reader/', STEADY, 5000).catch(e => log('steady', e.message)); let prev = p.text, turned = 0;
+  for (let i = 0; i < 14 && turned < 10 && left() > 4 * 60000; i++) { if (isChoice(p)) break; let went = false; const q = await turn(p, async () => (went = await advance(p)) ? nextLine(prev, 3500) : p); if (!went) break; p = q; read.add(p.text); if (p.text && p.text !== prev) { turned++; prev = p.text; missed = 0; } else missed++; }
+  try { R.steady = { turned, ...JSON.parse(await cdp('/reader/', 'window.__cloudSteady.stop()', 5000)) }; } catch (e) { log('steady', e.message); } log('steady', R.steady); return p;
+}
+/* The game's own buttons under a full text box (the sample says where): the click has to reach the game. MeguLit's own note of each click says whether it kept it, the pictures what the game did */
+async function pressOwn(p) {
+  const b = S.buttons.shift(), g = await game(); if (!g) return; await front(g); const x = Math.round(g.client[0] + g.client[2] * b.at[0]), y = Math.round(g.client[1] + g.client[3] * b.at[1]);
+  await desk('move', x, y); await sleep(500); await shot('button-' + b.name, { box: g.client }); await desk('grab', 'before'); await desk('click', x, y); await sleep(1200); await desk('grab', 'after');
+  const said = clicks().reverse().find(l => Math.abs(l.x - x) < 3 && Math.abs(l.y - y) < 3);
+  const B = { name: b.name, rows: rows(p), kept: said ? !!said.isolated : null, changed: await desk('diff', 'before', 'after', ...g.client) }; (R.buttons ||= []).push(B); log('button', B); await shot('button-' + b.name + '-after', { box: g.client, frame: 'after' });
+  if (b.toggle) { await desk('click', x, y); await sleep(900); }
+  if (b.leave) for (let k = 0; k < 3 && !B.kept; k++) { // it opened a page of the game's: out of it again with a right click, or everything after is judged on that page
+    if (await desk('diff', 'before', 'after', ...g.client) < .02) break; await at(g, .5, .35, 'right'); await sleep(1500); await desk('grab', 'after'); B.left = await desk('diff', 'before', 'after', ...g.client); }
+}
+const rows = p => { const ys = []; for (const r of p.rects) if (!ys.some(y => Math.abs(y - r[1]) < r[3] * .6)) ys.push(r[1]); return ys.length; };
+/* Is a line on the screen now, drawn by MeguLit? After a title comes back or a film starts the reader still knows the last sentence, but nothing of it shows: there is nothing to judge then */
+async function lineUp(p) {
+  const g = await game(); if (!g || !body(p)) return false; const o = await origin(), x = Math.min(...p.rects.map(r => r[0])), y = Math.min(...p.rects.map(r => r[1])), box = [x + o[0], y + o[1], Math.max(...p.rects.map(r => r[0] + r[2])) - x, Math.max(...p.rects.map(r => r[1] + r[3])) - y];
+  await desk('move', g.client[0] + g.client[2] - 6, g.client[1] + 6); await sleep(300); await desk('grab', 'up1'); await readerVisible(false); await sleep(350); await desk('grab', 'up2'); await sleep(350); await desk('grab', 'up3'); await readerVisible(true); await sleep(350);
+  const d = await desk('diff', 'up1', 'up2', ...box), calm = await desk('diff', 'up2', 'up3', ...box), up = d > calm * 1.5 + .01; log('line on the screen', up, d, calm); return up;
+}
+const unjudged = what => { (R.notJudged ||= []).push(what); log('not judged, no line on the screen:', what); };
+/* a way out along the edges of a page (BACK, もどる, ×): whatever lights up under the pointer there */
+async function edgeButtons(g) {
+  const [X, Y, W, H] = g.client, own = await probe(), o = await origin(), hot = [], n = 16; await desk('move', X + (W >> 1), Y + (H >> 1)); await sleep(500); await desk('grab', 'edge0'); await sleep(200); await desk('grab', 'edge1');
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    const fx = (c + .5) / n, fy = (r + .5) / n; if (fx > .16 && fx < .84 && fy > .12 && fy < .88) continue; const x = Math.round(X + W * fx), y = Math.round(Y + H * fy); if (onOwn(own, o, x, y)) continue;
+    await desk('move', x, y); await sleep(90); await desk('grab', 'edge'); const w = Math.round(W * .14), h = Math.round(H * .08), b = [Math.max(X, x - (w >> 1)), Math.max(Y, y - (h >> 1)), w, h], d = await desk('diff', 'edge0', 'edge', ...b) - await desk('diff', 'edge0', 'edge1', ...b);
+    if (d > .02) { const near = hot.find(q => Math.abs(q[0] - fx) < .13 && Math.abs(q[1] - fy) < .1); if (!near) hot.push([fx, fy, d]); else if (d > near[2]) near.splice(0, 3, fx, fy, d); }
+  }
+  log('edge buttons', hot); return hot.sort((a, b) => b[2] - a[2]).slice(0, 5);
+}
+/* The game's own log: wheel up over the window, then back. "Back" is decided by the picture of the line taken before (nothing is switched off for it: some engines take a line up again only from the next one on) */
+async function backlog(p) {
+  const g = await game(); if (!g) return; await front(g); const o = await origin(), [X, Y, W, H] = g.client, middle = [X + (W >> 1), Y + (H >> 1)], ys = p.rects.map(r => r[1] + o[1]);
+  const y0 = Math.max(Y, (ys.length ? Math.min(...ys) : Y) - 60), y1 = Math.min(Y + H, ys.length ? Math.max(...p.rects.map(r => r[1] + r[3] + o[1])) + 90 : Y + H), band = [X, y0, W, Math.max(1, y1 - y0)], top = [X, Y, W, H >> 1];
+  const rest = () => desk('move', ...middle), differ = (m, n, box = band) => desk('diff', m, n, ...box);
+  let calm, calmTop; await rest(); await sleep(300); await desk('grab', 'nolog0');
+  for (let k = 0; k < 6; k++) { await sleep(1800); await desk('grab', 'nolog'); calm = await differ('nolog0', 'nolog'); calmTop = await differ('nolog0', 'nolog', top); if (calm < .2 && calmTop < .2) break; await desk('grab', 'nolog0'); } // how much the scene moves by itself, once a change of scene is over
+  await shot('before-log', { box: g.client, frame: 'nolog' }); await readerVisible(false); await sleep(350); await desk('grab', 'nologbare'); await readerVisible(true); await sleep(350);
+  for (let k = 0; k < 3; k++) { await desk('wheel', 1); await sleep(300); } let d, dTop; for (let k = 0; k < 14; k++) { await sleep(900); await desk('grab', 'log'); d = await differ('nolog', 'log'); dTop = await differ('nolog', 'log', top); if (d >= calm * 1.5 + .003 || dTop >= calmTop * 1.5 + .01) { await sleep(900); await desk('grab', 'log'); d = await differ('nolog', 'log'); dTop = await differ('nolog', 'log', top); break; } } const q = await probe(); // some fade in, some load for seconds
+  await shot('backlog', { box: g.client, frame: 'log' });
+  const L = R.backlog = { changed: d, changedTop: dTop, calm, calmTop, text: q.text.slice(0, 40), chars: q.rects.length }; if (d < calm * 1.5 + .003 && dTop < calmTop * 1.5 + .01) return; /* no log on the wheel: nothing to leave, and a right click would open the menu */
+  await overlaps('backlog');
+  if (q.rects.length) { // MeguLit's line still drawn although the log's own text now stands in the same place
+    await readerVisible(false); await sleep(350); await desk('grab', 'logbare'); await readerVisible(true); await sleep(350);
+    const [b0, b1] = [await ink('nologbare', q.rects, o), await ink('logbare', q.rects, o)], [xs, ye] = [q.rects.map(r => r[0] + o[0]), q.rects.map(r => r[1] + o[1])], all = [Math.min(...xs), Math.min(...ye), Math.max(...q.rects.map(r => r[0] + r[2] + o[0])) - Math.min(...xs), Math.max(...q.rects.map(r => r[1] + r[3] + o[1])) - Math.min(...ye)];
+    L.over = { drawn: await differ('log', 'logbare', all), share: b1.filter((v, i) => v >= b0[i] + .03).length / b1.length, same: q.text === p.text };
+  }
+  await shutOwn(); // MeguLit's own log may be the one that came
+  L.way = []; const page = dTop > calmTop * 1.5 + .03, near = Math.min(calm * 1.5 + .004, Math.max(d * .5, .002)); // page: the log covers the scene; else it goes back inside the text box
+  /* 'reader' MeguLit's line is back as it was | 'next' already turned to the line after it | '' still in the log */
+  const where = async () => {
+    await rest(); await desk('grab', 'after'); L.left = await differ('nolog', 'after'); if (L.left <= near && await differ('nolog', 'after', top) <= calmTop * 1.5 + .01) return 'reader';
+    const n = await probe(); if (body(n) && n.text !== p.text && n.text !== q.text && !read.has(n.text)) { const s = await settle('', 2500); if (s.text !== p.text && !read.has(s.text)) { L.next = s.text.slice(0, 40); await rest(); await desk('grab', 'after'); return 'next'; } }
+    return '';
+  };
+  const act = async (name, f) => { await desk('grab', 'turn'); await f(); await sleep(1100); let w = await where(); if (name !== 'wheel') for (let k = 0; k < 4 && !w; k++) { await sleep(1800); w = await where(); } /* a slow fade, or a line that is typed again */ if (!w && name === 'right' && await differ('nolog', 'after', top) <= Math.max(calmTop * 1.5 + .01, dTop * .15)) w = 'own'; /* the scene is back, the text box is not as it was: another right click would only hide it */ L.way.push(name + (w ? ':' + w : '')); return w; };
+  let at_ = await where();
+  for (let k = 0; k < 12 && !at_; k++) { at_ = await act('wheel', () => desk('wheel', -1)); if (!at_ && await differ('turn', 'after') < calm * 1.5 + .001) break; } // nothing left to turn
+  if (!at_) await shot('log-end', { box: g.client, frame: 'after' });
+  for (let k = 0; k < 2 && !at_ && page && !MENU; k++) at_ = await act('right', () => at(g, .5, .35, 'right'));
+  if (!at_ && page) for (const b of await edgeButtons(g)) { at_ = await act('edge', () => at(g, b[0], b[1])); if (at_) break; }
+  if (!at_ && S.logClose) at_ = await act('button', () => at(g, ...S.logClose));
+  await desk('grab', 'last'); // the log's last page: the line itself, in the log's colours
+  for (let k = 0; k < 3 && !at_ && !page; k++) { // inside the text box a click ends it, on the same line; the next click would turn the page
+    at_ = await act('click', async () => at(g, ...freePoint(g, p, o)));
+    if (at_ || await differ('turn', 'after') <= calm * 1.5 + .0003) continue; // the sign to go on is all that may come up
+    await sleep(2500); at_ = await where(); L.moved = await differ('last', 'after'); // out, and given time, and still nothing of MeguLit's: on the same line, or already on the one after it
+    at_ = at_ || (L.moved > calm * 1.5 + .006 ? 'next' : 'own');
+  }
+  if (at_ === 'reader') { let s = await probe(); for (let k = 0; k < 6 && !(TRANSLATED(s.cn) && s.ruby >= p.ruby); k++) { await sleep(600); s = await probe(); } if (s.text === p.text) L.line = { ruby: [p.ruby, s.ruby], cn: [TRANSLATED(p.cn), TRANSLATED(s.cn)] }; }
+  L.back = !!at_; L.where = at_; await shot('after-log', { box: g.client, frame: 'after' });
+  // a click from the log's last page may have ended it and turned the page at once: then nothing is known about that line, only about the one after it
+  L.reader = at_ === 'reader' ? true : at_ === 'own' ? false : null; const drawn = async () => { const s = await settle('', 2500); if (!s.rects.length) return false; await rest(); await desk('grab', 'with'); await readerVisible(false); await sleep(350); await desk('grab', 'without'); await readerVisible(true); await sleep(350); const on = median(await ink('with', s.rects, o)), bare = median(await ink('without', s.rects, o)); return on >= .03 && bare < on * .4; };
+  if (at_ === 'own' || at_ === 'next') { // how closing is judged needs a line of MeguLit's: up to two lines on
+    L.after = [await drawn()]; for (let k = 0; k < 2 && !L.after.includes(true); k++) { await at(g, ...freePoint(g, await probe(), o)); await sleep(2500); L.after.push(await drawn()); } await shot('after-log-next', { box: g.client });
+  }
+}
+/* What is left of a game after MeguLit went: its processes and windows, and what Windows wrote down about a crash */
+function processes() { try { return cp.execFileSync('powershell', ['-NoProfile', '-Command', "Get-Process | Where-Object Path | ForEach-Object { \"$($_.Id)|$($_.Path)\" }"], { encoding: 'utf8' }).split(/\r?\n/).filter(x => inside(x.split('|')[1])).map(x => x.split('|')[0] + ' ' + path.basename(x)); } catch { return ['?']; } }
+function crashes() { try { return cp.execFileSync('powershell', ['-NoProfile', '-Command', "Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='Application Error','Windows Error Reporting','Application Hang';StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue | Select-Object -First 4 | ForEach-Object { ($_.TimeCreated.ToString('HH:mm:ss') + ' ' + $_.Message) -replace '\\s+',' ' }"], { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean).map(x => x.slice(0, 500)); } catch { return []; } }
+/* Closed on the line on screen. "Came back" is judged by two pictures of that very line: the game's own after Alt+H, and the one with the original hidden */
+async function leaveMeguLit(p) {
+  const g = await game(), o = await origin(); if (!g) throw new Stop('game-exited', 'before closing MeguLit'); await front(g);
+  await readerVisible(false); await sleep(350); await desk('grab', 'hidden'); await readerVisible(true); await desk('key', VK.h, 'alt'); await sleep(1500); await desk('grab', 'own'); await shot('before-close-alt-h', { box: g.client, frame: 'own' }); await desk('key', VK.h, 'alt'); await sleep(1500); await shot('before-close', { box: g.client });
+  const X = R.exit = { altH: await desk('diff', 'own', 'hidden', ...g.client), noLine: !(await lineUp(p)), before: processes(), trace: [] }, t0 = Date.now(); await cdp('main', 'window.__TAURI_INTERNALS__.invoke("window_action",{action:"exit"})', 5000).catch(() => 0);
+  let up = true, seen = ''; for (let t = 0; t < 40 && (up || t < 8); t++) { const w = await desk('wins'); up = w.some(w => /\\MeguLit\.exe$/i.test(w.path)); const s = JSON.stringify([up ? 'MeguLit' : '', w.filter(w => inside(w.path)).map(w => [w.title, w.cls, w.min])]); if (s !== seen) { X.trace.push([Date.now() - t0, s]); seen = s; } await sleep(500); }
+  await sleep(1500); const h = await game(); X.megulitGone = !up; X.gameAlive = !!h; X.after = processes(); if (!h) { X.crash = crashes(); await shot('megulit-closed-no-game'); log('exit', X); return; }
+  await desk('grab', 'left'); await shot('megulit-closed', { box: h.client, frame: 'left' }); /* where the line stands: a person or a sky that moves behind it says nothing */ const q = p.rects.filter(r => r[2] > 0 && r[3] > 0), l = Math.min(...q.map(r => r[0])), t = Math.min(...q.map(r => r[1])), at_ = q.length ? [l + o[0], t + o[1], Math.max(...q.map(r => r[0] + r[2])) - l, Math.max(...q.map(r => r[1] + r[3])) - t].map(Math.round) : h.client; X.toOwn = await desk('diff', 'left', 'own', ...at_); X.toHidden = await desk('diff', 'left', 'hidden', ...at_);
+  const letters = q.map(r => ['', ...r]); // how long the game itself leaves the box empty: the new line begins where the old one did
+  for (let i = 0; i < 2; i++) { const on = !i && await watch(h, letters, o, 0).catch(() => false); if (on) await sleep(150); if (S.advance && S.advance !== 'click') { await front(h); await desk('key', VK[S.advance]); } else await at(h, ...(S.at || [.5, .35])); await sleep(2200);
+    if (on) try { const { times } = await desk('watched'), f = await pictures({ same: false, old: letters, fresh: letters.slice(0, 3) }, o, times); R.ownGap = turnOf.gap(f); log('own gap', R.ownGap); } catch (e) { log('own gap', e.message); } await shot('megulit-closed-next', { box: h.client }); }
+  for (const s of S.afterClose || []) await step(s); // the same clicks without MeguLit: whose fault it was that nothing happened
+}
+function judge() {
+  const L = R.lines.filter(l => l.text), part = (f, k) => L.filter(f).length > L.length * k;
+  if (!L.length) return why('no-text'); if (R.lines.length > L.length) why('lost-line', R.lines.length - L.length);
+  if (part(l => l.on < .03, .3)) why('not-drawn'); else { const gone = L.filter(l => l.on < .005 && TRANSLATED(l.cn)); if (gone.length > 1) why('line-blank', gone.map(l => l.i).join(' ')); } if (part(l => l.on >= .03 && l.bare > l.on * .4, .3)) why('original-visible');
+  if (part(l => !TRANSLATED(l.cn), .3)) why('no-translation', L.filter(l => !TRANSLATED(l.cn)).length + '/' + L.length);
+  if (part(l => l.outside, 0)) why('outside'); if (part(l => l.stale.length, 0)) why('ghost', L.find(l => l.stale.length).stale[0]);
+  if (R.off) { if (R.off.diff < .001 && R.off.showed) why('hotkey-dead'); else if (R.off.ink < .03 || R.off.ink < (R.off.on >= .03 ? R.off.on : median(L.map(l => l.on))) * .3) why('offset', R.off.ink); /* against the same line: one of dots has little ink */ if (!R.off.back) why('not-back-after-off'); }
+  if (R.backlog && R.backlog.back === false) why('log-open', R.backlog.left); if (R.backlog && (R.backlog.reader === false || R.backlog.after && !R.backlog.after.includes(true))) why('lost-after-log', R.backlog.after.includes(true) ? 'back on a later line' : 'nor on the next lines');
+  { const all = R.choices.flatMap(c => c.options || []), bare = all.filter(q => !TRANSLATED(q.cn) || /[一-龠々]/.test(q.t) && !q.ruby), press = all.filter(q => q.press > 2);
+    if (bare.length) why('option-bare', bare.slice(0, 3).map(q => `${q.t.slice(0, 10)}: ${[TRANSLATED(q.cn) ? '' : 'no translation', /[一-龠々]/.test(q.t) && !q.ruby ? 'no reading' : ''].filter(Boolean).join(', ')}`).join('; ')); if (press.length) why('option-press', press.slice(0, 3).map(q => `${q.t.slice(0, 10)} ${q.press} px`).join('; ')); }
+  if (R.over) why('text-overlap', R.over.map(o => `${o.where}: ${o.pairs[0][0]} / ${o.pairs[0][2]}`).join('; '));
+  if (R.backlog?.over?.drawn > .01 && R.backlog.over.share >= .3) why('log-overlap', JSON.stringify(R.backlog.over));
+  if (R.backlog?.line) { const b = R.backlog.line; if (b.ruby[0] && !b.ruby[1] || b.cn[0] && !b.cn[1]) why('log-line-bare', JSON.stringify(b)); }
+  if (R.steady) { const s = R.steady; if (s.retyped.length) why('twitch-retyped', `${s.retyped.length} in ${s.lines} lines, ${s.retyped[0].gap} ms`); if (!s.sizes.length && s.across?.length) why('twitch-size', `${s.across.length}: ${s.across[0].from} > ${s.across[0].to} (readings of like lines)`); if (s.sizes.length) why('twitch-size', `${s.sizes.length}: ${s.sizes[0].c} ${s.sizes[0].from} > ${s.sizes[0].to}${s.sizes[0].reading ? ' (reading)' : ''}`); }
+  if (R.turns) { const b = R.turns.filter(t => t.blinks?.length), e = R.turns.filter(t => t.gap > EMPTY), by = [...new Set(R.turns.map(t => t.by))].join('+'); if (b.length) why('turn-blink', `${b.length}/${R.turns.filter(t => t.same).length} turns, ${Math.max(...b.flatMap(t => t.blinks.map(x => x.ms)))} ms, by ${by}`);
+    if (e.length) why('turn-empty', `${e.length}/${R.turns.filter(t => !t.same).length} turns, ${median(e.map(t => t.gap))} ms, game alone ${R.ownGap ?? '?'}, by ${by}`); }
+  if (R.buttons?.some(b => b.kept)) why('button-dead', R.buttons.filter(b => b.kept).map(b => b.name).join(' '));
+  if (R.word && !R.word.popup) why('word-dead'); if (R.word && !R.word.sameLine) why('word-click-advanced'); if (R.stuck) why('stuck'); if (R.lost && L.length < 4) why('walk-lost');
+  if (R.choices.some(c => c.items.length && !c.taken)) why('choice-dead');
+  if (R.choiceLog?.after) { const { before: b, after: a } = R.choiceLog; if (a.text !== b.text || a.items.length < b.items.length || b.cn && !a.cn) why('choice-after-log', `${a.text === b.text ? '' : 'line '}${a.items.length}/${b.items.length} options`); }
+  if (R.exit && (!R.exit.megulitGone || !R.exit.gameAlive)) why('exit', JSON.stringify({ megulitGone: R.exit.megulitGone, gameAlive: R.exit.gameAlive, after: R.exit.after }));
+  else if (R.exit?.noLine) unjudged('Alt+H and closing'); else if (R.exit && !R.reasons.some(r => r.code === 'original-visible' || r.code === 'log-open') && !(R.backlog && R.backlog.after && !R.backlog.after.includes(true))) { /* with the log still up, or MeguLit gone since the log (said above), neither picture shows what is asked */ if (R.exit.altH < .0008) why('not-back-alt-h', R.exit.altH); else if (R.exit.toOwn > R.exit.toHidden) why('not-restored', R.exit.toOwn + ' > ' + R.exit.toHidden); }
+}
+const EARLY = new Set(['dialog', 'hung', 'download', 'unpack', 'no-program', 'no-window', 'game-exited']);
+
+function finish() {
+  if (R.lines.length) judge();
+  const down = clicks().filter(c => c.isolated).map(c => [Date.parse(c.at), c.x, c.y]); R.kept = free.filter(f => down.some(d => Math.abs(d[0] - f[0]) < 1500 && Math.abs(d[1] - f[1]) < 3 && Math.abs(d[2] - f[2]) < 3)).map(f => f.slice(1));
+  R.verdict = !R.reasons.length ? 'pass' : R.reasons.every(r => r.code === 'log-open') ? 'unjudged' : R.lines.some(l => l.text) ? 'partial' : R.early ? 'not-run' : 'fail'; R.seconds = Math.round((Date.now() - started) / 1000); save();
+  for (const [from, to] of [['logs', 'logs'], ['data/config', 'config'], ['data/text-paths', 'text-paths']]) try { copy(path.join(APP, from), path.join(OUT, to), 3e7); } catch (e) { log('copy', from, e.message); }
+  console.log(id, 'verdict', R.verdict, R.reasons.map(r => r.code).join(' ')); logFile.end(() => process.exit(0));
+}
+(async () => {
+  let exe; deskStart(); await desk('minimize');
+  try {
+    say('download'); const file = fetchSample(); say('unpack'); runtimes(); let setup = file; if (S.wizard === true) { setup = path.join(GAMES, 'setup.exe'); fs.mkdirSync(GAMES, { recursive: true }); fs.renameSync(file, setup); } else { exe = unpack(file); fs.rmSync(file, { force: true }); }
+    if (S.wizard) { say('setup'); exe = await wizard(setup); } softwareDrawing(exe);
+    clock = Date.now(); setTimeout(() => { why('hung', now); R.early = !R.lines.length; finish(); }, LIMIT + 3 * 60000).unref();
+    say('megulit'); if (!startTask(['up', APP])) throw new Stop('megulit-start', 'no debugging port'); await sleep(5000);
+    const title = path.basename(path.dirname(exe)); const saved = await call('save_game', { title, executable: exe, titleAuto: true }); await sleep(4000);
+    const home = JSON.parse(String(await svc('home', {}))); const rec = home.games?.find(g => g.id === saved.id); R.found = rec && { engine: rec.engine, title: rec.title }; log('library', rec || 'not listed'); await shot('library', { max: 1280 });
+    await call('launch_display_save', { id: saved.id, display: 'embed' }).catch(e => log('display', e.detail));
+    // The machine's code page is Western: a 32-bit game starts through the Japanese locale helper, the switch a player has in the library
+    if (S.locale !== false && x86(exe)) await call('game_locale_mode', { id: saved.id, japanese: true });
+    const begin = async () => {
+      say('launch'); await call('launch_prepare', { id: saved.id, mode: 'learn' }); 
+      R.launch = await call('launch', { id: saved.id, mode: 'learn' }).catch(async e => { // a slow start: MeguLit gave up, the game goes on. A player would press the button again once it is there
+        if (!/GAME_WINDOW_NOT_READY/.test(e.detail)) throw e; let g; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } R.slowStart = !!g; log('slow start', !!g); if (!g) throw e;
+        await sleep(5000); return call('launch', { id: saved.id, mode: 'learn' }); });
+      let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } await shot('window', { max: 1280 });
+      if (!g) throw new Stop(alive() ? 'no-window' : 'game-exited', JSON.stringify((await desk('wins')).filter(w => w.client[2] > 60).map(w => [w.title, w.cls, w.client]))); R.window = g.client; save();
+      say('to the dialogue'); await sleep(3000); const p = await reachText(); R.steps.text = Math.round((Date.now() - started) / 1000); save(); return p;
+    };
+    // some games end by themselves the first time they start on a new machine, with or without MeguLit: judged by the second start, both are in the result
+    let p = await begin().catch(async e => {
+      if (!(e instanceof Stop) || !['no-window', 'game-exited', 'megulit-launch'].includes(e.code) || alive() || left() < 8 * 60000) throw e;
+      R.firstStart = { code: e.code, detail: String(e.detail || '').slice(0, 300), crash: crashes() }; log('first start', R.firstStart); await shot('first-start', { max: 1280 }); await sleep(8000); return begin();
+    });
+    say('lines'); let prev = '', back = 0; const met = new Map();
+    const round = () => { if (p.text === prev) return false; const n = (met.get(p.text) || 0) + 1; met.set(p.text, n); return p.text && n > 2 && met.size < 5; }; // the same few sentences again and again: a settings screen's sample text, not the story
+    const leaveSettings = async () => { why('settings-screen', p.text.slice(0, 30)); if (back++ > 1) throw new Stop('settings-stuck'); await shot('settings'); R.lines.length = 0; met.clear(); const g = await game(); if (MENU) { await front(g); await desk('key', VK.esc); } else await at(g, .5, .5, 'right'); await sleep(2500); p = await reachText(); prev = ''; };
+    for (let i = 0; i < 8 && left() > 4 * 60000; i++) {
+      if (isChoice(p)) await choice(p); if (WALK) p = await nextLine(prev, 5000); if (R.lost) break; if (WALK && isChoice(p)) await choice(p); p = await inspect(i, prev); save();
+      if (i >= 2 && !R.off && p.text && !/dialog-hidden/.test(p.cls)) await learningOff(p); /* a title card has no line to give back */ if (i >= 3 && !R.word && p.text) { await clickWord(p); p = await probe(); }
+      if (!WALK && round()) { await leaveSettings(); i = -1; continue; }
+      prev = p.text; await advance(p); await sleep(900);
+    }
+    say('steady'); p = await steady(await settle(prev, 3500)); prev = p.text; if (!isChoice(p)) await advance(p);
+    say('pages'); let stuck = 0, turning = 0;
+    for (let i = 0; i < (S.pages || 40) && left() > 2.5 * 60000; i++) {
+      p = await nextLine(prev, 3500); if (R.lost) break; read.add(p.text); if (isChoice(p)) { await choice(p); if (R.choices.length >= 3) break; prev = ''; stuck = 0; continue; }
+      if (p.text === prev || !p.text) { missed++; if (++stuck === 2) { const g = await game(); if (g) { await front(g); if (S.whenStuck) for (const s of S.whenStuck) await step(s); else await desk('key', VK.enter); } } if (stuck === 3) { // maybe options MeguLit did not see as options: the player's way, point at one and click
+        await shot('stuck'); scans = 0; tried.length = 0; const g = await game(), was = p.text; if (g && S.options) { const q = await probe(); log('options', q.cls, q.cn, q.extras.map(e => [e.c, e.t])); if (!optionsOf(q).length) why('choice-unread'); await shot('options', { box: g.client }); await at(g, ...S.options); p = await settle(was, 4000); R.choices.push({ items: [], unread: true, taken: p.text !== was }); stuck = 0; prev = ''; delete S.options; continue; } if (g && await pressButton(g)) { p = await settle(was, 4000); const taken = !!p.text && p.text !== was; const options = asOptions(lit); R.choices.push({ items: [], unread: options, taken, lit }); await shot('stuck-clicked', { box: g.client }); if (taken) { if (options) why('choice-unread'); stuck = 0; prev = ''; continue; } }
+      } if (stuck > 5) { R.stuck = true; break; } } else stuck = missed = 0;
+      if (S.buttons?.length && rows(p) >= 3) { await pressOwn(p); p = await probe(); }
+      if (i % 10 === 5) p = await inspect(100 + i, prev); prev = p.text; let went = true; const few = (R.turns?.length || 0) < 8 && turning++ < 14; // a film or a menu took the turns meant for this
+      if (few) { if (turning === 1) await cdp('/reader/', STEADY, 5000).catch(() => 0); p = await turn(p, async () => (went = await advance(p)) ? nextLine(prev, 3500) : p); } else went = await advance(p); if (!went) throw new Stop('game-exited', 'while turning pages'); await sleep(500);
+    }
+    p = await settle('', 2500); for (let i = 0; i < 4 && [...p.text].filter(c => /[ぁ-んァ-ヶ一-龠]/.test(c)).length < 8 && !isChoice(p); i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); } // 「……」 is too little to see come and go
+    if (R.stuck && body(p) && p.text !== prev) R.stuck = false; /* a film, over by now */ say('log'); const up = await lineUp(p); if (!up && R.stuck) { R.stuck = false; log('stuck without a line: a title or a film'); } if (!WALK) { if (up) await backlog(p); else unjudged('log'); } /* RPG Maker has none */ p = await probe(); say('close MeguLit'); await leaveMeguLit(p);
+  } catch (e) { if (!(e instanceof Stop)) log(e.stack); why(e.code && e instanceof Stop ? e.code : 'harness', e.detail || e.message); await shot('stopped').catch(() => 0); R.early = EARLY.has(e.code) || /^megulit/.test(e.code) || !(e instanceof Stop);
+    if (exe && ['no-window', 'game-exited', 'megulit-launch'].includes(e.code) && !R.lines.length) await alone(exe).catch(x => log('alone', x.message)); }
+  finish();
+})();
