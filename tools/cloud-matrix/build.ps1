@@ -4,7 +4,7 @@
 #   build.ps1 -Source <checkout> -Out <folder to create>  put the compiled checkout together as an app folder
 # Build.ps1 of that checkout does the building (the same steps a release uses). The LunaHook sources it needs outside the
 # repository are fetched at the commit native/megulithook was derived from.
-param([Parameter(Mandatory)][string]$Source, [string]$Out)
+param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Out, [ValidateSet('hook32', 'hook64', 'dlls', 'bridge', 'desktop')][string]$Part, [string]$Parts)
 $ErrorActionPreference = 'Stop'
 $Source = (Resolve-Path $Source).Path
 $HookCommit = 'f72381db9d8b63e9192221b01cbad1cb90c4048a'
@@ -28,12 +28,40 @@ if (-not $Out) {
     [IO.File]::WriteAllText($f.FullName, $t, $bytes)
   }
   $list = "$Source\native\native-builds.json"
-  [IO.File]::WriteAllText($list, ($bytes.GetString([IO.File]::ReadAllBytes($list)) -replace '"selftests":\s*\[[^\]]*\]', '"selftests":[]'), $bytes)
+  $builds = @(([IO.File]::ReadAllText($list) | ConvertFrom-Json) | Where-Object { $Part -eq $(switch ($_.name) { 'megulithook' { if ($Part -like 'hook*') { $Part } } 'galwindowbridge' { 'bridge' } default { 'dlls' } }) })
+  foreach ($b in $builds) { $b.selftests = @() }
+  [IO.File]::WriteAllText($list, (ConvertTo-Json @($builds) -Depth 9))
+  if ($Part -like 'hook*') { # one bitness a machine
+    $f = "$Source\native\megulithook\build.cmd"; $t = $bytes.GetString([IO.File]::ReadAllBytes($f)); $bits = $Part.Substring(4); $other = if ($bits -eq '32') { 'x64' } else { 'x86' }
+    $u = ($t -replace "(?m)^cmd /c `"%~dp0build-$other\.cmd`"[^\r\n]*", 'rem') -replace 'in \(32 64\)', "in ($bits)"
+    if ($u.Length -ge $t.Length) { throw 'native/megulithook/build.cmd no longer has the two bitnesses this splits' }
+    [IO.File]::WriteAllText($f, $u, $bytes)
+  }
+  # Build.ps1 runs its sections one after another; a part keeps its own ones. A section that cannot be found stops the build.
+  $script = if (Test-Path "$Source\tools\Build.ps1") { "$Source\tools\Build.ps1" } else { "$Source\Build.ps1" } # the root before #2693
+  $t = [IO.File]::ReadAllText($script); $cut = [ordered]@{
+    prepare = "& (Join-Path `$taskRoot 'tools/build-tray-icon.ps1')"; hookbridge = '$taskHookPending = '; native = '$taskVsDev = '; stale = '$taskStaleArgs = '; csharp = "& (Join-Path `$taskRoot 'native/Build-GameStyleProbe.ps1')"
+    link = 'if (-not (Test-Path -LiteralPath $taskLld))'; engine = '& $taskCargo build '; desktop = '& $taskCargo rustc ' }
+  $at = [ordered]@{}; $last = 0
+  foreach ($k in $cut.Keys) { $i = $t.IndexOf("`n" + $cut[$k], $last); if ($i -lt 0) { throw "Build.ps1: no section $k" }; $at[$k] = $i + 1; $last = $i + 1 }
+  $names = @($cut.Keys); $keep = @{ dlls = 'native'; hook32 = 'native'; hook64 = 'native'; bridge = 'prepare', 'hookbridge', 'native', 'csharp', 'link', 'engine'; desktop = 'prepare', 'link', 'desktop' }[$Part]
+  $new = $t.Substring(0, $at.prepare)
+  for ($n = 0; $n -lt $names.Count; $n++) { if ($names[$n] -in $keep) { $from = $at[$names[$n]]; $to = if ($n + 1 -lt $names.Count) { $at[$names[$n + 1]] } else { $t.Length }; $new += $t.Substring($from, $to - $from) } }
+  [IO.File]::WriteAllText($script, $new, [Text.UTF8Encoding]::new($true))
+  $made = { Get-ChildItem "$Source\native\*", "$Source\native\megulithook\*", "$Source\*" -File -Include '*.exe', '*.dll', 'build-manifest.json' }
+  $before = @(& $made | ForEach-Object FullName)
   Push-Location $Source
-  $script = if (Test-Path tools\Build.ps1) { '.\tools\Build.ps1' } else { '.\Build.ps1' } # the root before #2693
   try { Run { powershell -NoProfile -ExecutionPolicy Bypass -File $script } 'Build.ps1' } finally { Pop-Location }
+  foreach ($f in & $made) {
+    if ($f.FullName -in $before -or $f.Name -like '*.updated.exe' -or ($Part -eq 'desktop' -and $f.Name -eq 'GalWindowBridge.exe')) { continue }
+    $to = Join-Path $Out $f.FullName.Substring($Source.Length + 1); New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null; Copy-Item -LiteralPath $f.FullName -Destination $to
+  }
+  Get-ChildItem $Out -Recurse -File | ForEach-Object { "$($_.Name) $($_.Length)" }
   exit 0
 }
+$want = @(([IO.File]::ReadAllText("$Source\native\native-builds.json") | ConvertFrom-Json) | ForEach-Object outputs) + 'MeguLit.exe', 'WebView2Loader.dll', 'build-manifest.json', 'native/HookBridge.exe', 'native/D3D9Probe.exe', 'native/megulit-engine.exe', 'native/StartupIsland.exe', 'native/ColdDesk.exe', 'native/HookInjector32.exe', 'native/HookInjector64.exe', 'native/KeyVault.exe'
+foreach ($d in Get-ChildItem $Parts -Directory) { Copy-Item "$($d.FullName)\*" $Source -Recurse -Force }
+foreach ($f in $want) { if (-not (Test-Path -LiteralPath (Join-Path $Source $f))) { throw "no part made $f" } }
 $app = (New-Item -ItemType Directory -Force (Join-Path $Out 'MeguLit')).FullName
 Push-Location $Source
 try {

@@ -15,81 +15,38 @@ permissions:
   contents: read
 # Results and the sample list are private: logs carry sample numbers only, results leave encrypted.
 jobs:
-  build: # the plan is made here too: every extra job waits in the same queue as the game machines
-    name: 编译 MeguLit
-    runs-on: windows-2022
-    timeout-minutes: 75
-    outputs: { sha: "${{ steps.ref.outputs.sha }}", samples: "${{ steps.samples.outputs.list }}" }
+  build: # nothing to do for a commit that is built already
+    name: 编译
+    uses: ./.github/workflows/build.yml
+    with: { ref: "${{ inputs.ref }}" }
+  samples:
+    name: 样本清单
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs: { list: "${{ steps.samples.outputs.list }}" }
     steps:
-      - name: Harness
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with: { path: harness, sparse-checkout: tools/cloud-matrix, persist-credentials: false }
       - id: samples
         shell: bash
         env: { WANTED: "${{ inputs.samples }}", CLOUD_MATRIX_SAMPLES: "${{ secrets.CLOUD_MATRIX_SAMPLES }}" }
         run: list=$(node harness/tools/cloud-matrix/samples.cjs plan "$WANTED") && echo "list=$list" >> "$GITHUB_OUTPUT"
-      - id: ref
-        name: Commit to test, only from a branch of ilynthn/MeguLit
-        shell: bash
-        env: { REF: "${{ inputs.ref }}" }
-        run: |
-          git clone -q --bare --filter=tree:0 https://github.com/ilynthn/MeguLit refs.git && cd refs.git
-          if sha=$(git rev-parse --verify --quiet --end-of-options "refs/heads/$REF^{commit}"); then :
-          elif [[ "$REF" =~ ^[0-9a-f]{7,40}$ ]] && sha=$(git rev-parse --verify --quiet "$REF^{commit}") && [ -n "$(git branch --contains "$sha")" ]; then :
-          else echo "::error::not a branch of ilynthn/MeguLit, or a commit on one"; exit 1; fi
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - name: Source to test
-        uses: actions/checkout@v4
-        with: { repository: ilynthn/MeguLit, path: src, ref: "${{ steps.ref.outputs.sha }}", persist-credentials: false }
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - uses: actions/cache/restore@v4
-        id: binaries
-        with:
-          path: |
-            src/native/*.exe
-            src/native/*.dll
-            src/native/megulithook/*.dll
-            src/MeguLit.exe
-            src/WebView2Loader.dll
-            src/build-manifest.json
-          key: cloud-matrix-${{ hashFiles('src/native/**', 'src/engine/src/**', 'src/engine/Cargo.*', 'src/services/original-engines/cx*schemes.json', 'src/desktop/src/**', 'src/desktop/build.rs', 'src/desktop/Cargo.*', 'src/desktop/tauri.conf.json', 'src/desktop/capabilities/**', 'src/web/**/*.html', 'src/web/fonts/**', 'src/Build.ps1', 'src/tools/Build.ps1', 'harness/tools/cloud-matrix/build.ps1') }}
-      - name: Compile
-        if: steps.binaries.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: ./harness/tools/cloud-matrix/build.ps1 -Source src
-      - uses: actions/cache/save@v4
-        if: steps.binaries.outputs.cache-hit != 'true'
-        with:
-          path: |
-            src/native/*.exe
-            src/native/*.dll
-            src/native/megulithook/*.dll
-            src/MeguLit.exe
-            src/WebView2Loader.dll
-            src/build-manifest.json
-          key: ${{ steps.binaries.outputs.cache-primary-key }}
-      - name: Put the app folder together
-        shell: pwsh
-        run: ./harness/tools/cloud-matrix/build.ps1 -Source src -Out out
-      - uses: actions/upload-artifact@v4
-        with: { name: app, path: out, retention-days: 3, if-no-files-found: error }
   play:
     name: "${{ matrix.sample }} 实测"
-    needs: build
+    needs: [build, samples]
     runs-on: windows-2025
     timeout-minutes: 110
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(inputs.parallel) }}
-      matrix: { sample: "${{ fromJSON(needs.build.outputs.samples) }}" }
+      matrix: { sample: "${{ fromJSON(needs.samples.outputs.list) }}" }
     steps:
       - uses: actions/checkout@v4
         with: { path: harness, sparse-checkout: tools/cloud-matrix, persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - uses: actions/download-artifact@v4
-        with: { name: app, path: app }
+      - uses: actions/cache/restore@v4
+        with: { path: app, key: "${{ needs.build.outputs.app }}", fail-on-cache-miss: true, enableCrossOsArchive: true }
       - name: Prepare the machine
         timeout-minutes: 20
         shell: powershell
