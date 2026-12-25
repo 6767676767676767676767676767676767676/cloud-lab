@@ -46,7 +46,7 @@ const VK = { enter: 0x0D, esc: 0x1B, space: 0x20, ctrl: 0x11, down: 0x28, up: 0x
 const MENU = /Ren'Py|Unity/.test(S.engine); // a right click opens the save menu there: never sent, the log is left by turning the wheel back
 
 /* ---- MeguLit ---- */
-const [PROBE, STEADY] = ['probe.js', 'steady.js'].map(f => fs.readFileSync(path.join(__dirname, 'guest', f), 'utf8'));
+const [PROBE, STEADY, MARKS] = ['probe.js', 'steady.js', 'turn-marks.js'].map(f => fs.readFileSync(path.join(__dirname, 'guest', f), 'utf8'));
 async function probe() { try { const v = await cdp('/reader/', PROBE, 8000); const p = JSON.parse(v); if (Array.isArray(p.rects)) return p; } catch { } return { text: '', rects: [], extras: [], options: [], over: [], own: [], shut: [], cls: 'NO READER', popup: false }; }
 /* MeguLit's own texts on top of each other: seen twice, so that a line just coming or going does not count */
 async function overlaps(where) {
@@ -395,6 +395,7 @@ async function choice(p) {
 /* Ten lines in a row turned like a player does, with every frame of the reader page watched */
 /* One turn of the page, looked at 60 times a second: letters that stay must not leave for even one picture, and between two pages the box may not stand empty
    for more than two frames. By pictures of the screen where the machine takes them fast enough; elsewhere by the page's own frames and the shape of MeguLit's window. */
+const watcher = () => S.marks ? STEADY + ';\n' + MARKS : STEADY, marks = async (what = 'take') => { if (!S.marks) return; try { return JSON.parse(await cdp('/reader/', `window.__turnMarks.${what}()`, 5000) || 'null'); } catch (e) { log('marks', e.message); } };
 const PAGE = { take: async () => { try { return JSON.parse(await cdp('/reader/', 'window.__cloudSteady.take()', 5000)); } catch { return []; } } }, WATCH = 2600, EMPTY = 34; // two frames
 async function watch(g, letters, o, hwnd) { // letters in page coordinates; false: nothing to look at
   if (!letters.length) return false; const top = Math.min(...letters.map(a => a[2])) + o[1], end = Math.max(...letters.map(a => a[2] + a[4])) + o[1], h = median(letters.map(a => a[4])), y = Math.max(g.client[1], Math.round(top - h * 2)), Y = Math.min(g.client[1] + g.client[3], Math.round(end + h * 5));
@@ -408,14 +409,14 @@ async function pictures(set, o, times) { // what the screen showed, as frames; l
 }
 async function turn(p, go) {
   const g = await game(), w = (await desk('wins')).find(x => x.title === 'MeguLit tools'), o = w ? w.client : [0, 0, 0, 0], was = (await PAGE.take()).pop()?.g || []; let on = false; try { on = !!g && await watch(g, was, o, w ? w.hwnd : 0); } catch (e) { log('watch', e.message); }
-  if (on) await sleep(150); const q = await go(); if (!on) return q;
+  await marks(); if (on) await sleep(150); const q = await go(); if (!on) return q;
   try {
     const { times, windows } = await desk('watched'), end = times[times.length - 1], states = (await PAGE.take()).filter(s => s.t <= end), now = states[states.length - 1]?.g || []; if (times.length < 2 || !now.length) return q;
     const set = turnOf.plan(was, now), steps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b), step = steps[steps.length >> 1], fast = step <= 17.5 && steps[Math.floor(steps.length * .9)] <= 25;
-    const A = await pictures(set, o, times), B = turnOf.merge(states, windows, set), T = { line: q.text.slice(0, 16), same: set.same, by: fast ? 'screen' : 'page', step: Math.round(step * 10) / 10 }, of = f => set.same ? { blinks: turnOf.blinks(f).map(({ t, ...b }) => ({ at: Math.round(t - times[0]), ...b })) } : { gap: turnOf.gap(f) };
+    const A = await pictures(set, o, times), B = turnOf.merge(states, windows, set), T = { line: q.text.slice(0, 16), same: set.same, by: fast ? 'screen' : 'page', ...S.marks && { t0: Math.round(times[0]), marks: await marks() }, step: Math.round(step * 10) / 10 }, of = f => set.same ? { blinks: turnOf.blinks(f).map(({ t, ...b }) => ({ at: Math.round(t - times[0]), ...b })) } : { gap: turnOf.gap(f) };
     T.screen = of(A); T.page = of(B); const s = T[T.by]; if (set.same) T.blinks = s.blinks.length ? s.blinks : T.screen.blinks; /* a slow camera may miss one, but what it saw was there */ else T.gap = s.gap ?? T.page.gap; if (!set.same && T.page.gap !== null && T.page.gap < T.gap - 50) { T.by = 'page'; T.gap = T.page.gap; } // the pictures only look for the last line's letters
     if (T.blinks?.length) { await sleep(600); const at = times[0] + T.blinks[0].at; if (turnLog.cleared(turnLog.read(path.join(APP, 'logs')), at - 400, at + T.blinks[0].ms + 100)) { T.gap = T.blinks[0].ms; T.alike = T.blinks; T.same = set.same = false; delete T.blinks; } } // two lines that begin alike
-    if (T.gap > EMPTY) { const f = T.by === 'screen' && T.screen.gap !== null ? A : B, from = turnOf.emptied(f); await sleep(600); const c = turnLog.clock(turnLog.read(path.join(APP, 'logs')), set.fresh.length ? now.slice(now.indexOf(set.fresh[0])).map(a => a[0]).join('') : '', from - 1500, from + T.gap + 2500); T.clock = Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v && Math.round(v - from)])); Object.assign(T, turnLog.share(T.gap, from, c));
+    if (T.gap > EMPTY) { const f = T.by === 'screen' && T.screen.gap !== null ? A : B, from = turnOf.emptied(f); T.from = Math.round(from); await sleep(600); const c = turnLog.clock(turnLog.read(path.join(APP, 'logs')), set.fresh.length ? now.slice(now.indexOf(set.fresh[0])).map(a => a[0]).join('') : '', from - 1500, from + T.gap + 2500); T.clock = Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v && Math.round(v - from)])); Object.assign(T, turnLog.share(T.gap, from, c));
       /* what MeguLit's page held at each moment around it, beside pictures of the same moments: letters on the screen that the page does not have are the game's own */
       T.page_ = states.filter(s => s.t > from - 300 && s.t < from + T.gap + 300).map(s => [Math.round(s.t - from), s.g.length, s.g.slice(0, 6).map(a => a[0]).join('')]); T.shape = windows.filter(w => w[0] > from - 300 && w[0] < from + T.gap + 300).map(w => [Math.round(w[0] - from), w[1], w[4] ? w[4].length / 4 : -1]);
       if (R.turns?.filter(x => x.strip).length > 3) { /* enough */ } else { T.strip = []; for (const d of [-40, 0, 35, 70, 105, 140, 210, T.gap + 60]) { const k = times.findIndex(t => t - from >= d); if (k < 0) continue; await desk('pick', k, 'turn-now'); T.strip.push([Math.round(times[k] - from), await shot('strip', { frame: 'turn-now' })]); } } }
@@ -426,7 +427,7 @@ async function turn(p, go) {
 /* The same pages turned once with MeguLit's picture and, on another machine, once with the game's own (learning mode off for the length of the turn):
    both judged by the same pictures of the screen, so that the two can be paired line by line */
 async function compareTurns(p, off) {
-  await cdp('/reader/', STEADY, 5000).catch(e => log('steady', e.message)); R.pairs = []; let prev = p.text, still = 0, known = p.rects.map(r => ['', ...r]);
+  await cdp('/reader/', watcher(), 5000).catch(e => log('steady', e.message)); R.pairs = []; let prev = p.text, still = 0, known = p.rects.map(r => ['', ...r]);
   for (let i = 0; i < 45 && R.pairs.filter(t => !t.same && t.gap !== null).length < 14 && still < 4 && left() > 3 * 60000; i++) {
     if (isChoice(p)) { await choice(p); p = await nextLine(prev, 3500); prev = p.text; continue; }
     const g = await game(); if (!g) throw new Stop('game-exited', 'while turning pages'); const o = await origin(); let was = (await PAGE.take()).pop()?.g || []; const placed = was.length > 0; if (placed) known = was; else if (off) was = known; // a line that came while MeguLit was off may have no letters on its page: a new page begins where the last one did
@@ -447,7 +448,7 @@ async function look(m, times, at_, who, press) {
   await desk('pick', times.length - 1, 'turn-now'); V.end = await shot('end-' + who, { frame: 'turn-now', max: 640 }); return V;
 }
 async function sideBySide(p, exe) {
-  await cdp('/reader/', STEADY, 5000).catch(e => log('steady', e.message)); R.both = []; let prev = p.text, still = 0;
+  await cdp('/reader/', watcher(), 5000).catch(e => log('steady', e.message)); R.both = []; let prev = p.text, still = 0;
   for (let i = 0; i < 30 && R.both.length < 24 && still < 4 && left() > 4 * 60000; i++) {
     if (isChoice(p)) { await choice(p); p = await nextLine(prev, 3500); prev = p.text; continue; }
     const g = await game(); if (!g) throw new Stop('game-exited', 'while turning pages'); const o = await origin(), was = (await PAGE.take()).pop()?.g || p.rects.map(r => ['', ...r]), m = { t: Date.now(), turn: true, was, o, client: g.client }; tape.push(m);
@@ -491,9 +492,9 @@ async function opens(exe, times, start) {
   }
 }
 async function steady(p) {
-  await cdp('/reader/', STEADY, 5000).catch(e => log('steady', e.message)); let prev = p.text, turned = 0;
+  await cdp('/reader/', watcher(), 5000).catch(e => log('steady', e.message)); let prev = p.text, turned = 0;
   for (let i = 0; i < 14 && turned < 10 && left() > 4 * 60000; i++) { if (isChoice(p)) break; let went = false; const q = await turn(p, async () => (went = await advance(p)) ? nextLine(prev, 3500) : p); if (!went) break; p = q; read.add(p.text); if (p.text && p.text !== prev) { turned++; prev = p.text; missed = 0; } else missed++; }
-  try { R.steady = { turned, ...JSON.parse(await cdp('/reader/', 'window.__cloudSteady.stop()', 5000)) }; } catch (e) { log('steady', e.message); } log('steady', R.steady); return p;
+  await marks('stop'); try { R.steady = { turned, ...JSON.parse(await cdp('/reader/', 'window.__cloudSteady.stop()', 5000)) }; } catch (e) { log('steady', e.message); } log('steady', R.steady); return p;
 }
 /* The game's own buttons under a full text box (the sample says where): the click has to reach the game. MeguLit's own note of each click says whether it kept it, the pictures what the game did */
 async function pressOwn(p) {
@@ -675,7 +676,7 @@ function finish() {
       } if (stuck > 5) { R.stuck = true; break; } } else stuck = missed = 0;
       if (S.buttons?.length && rows(p) >= 3) { await pressOwn(p); p = await probe(); }
       if (i % 10 === 5) p = await inspect(100 + i, prev); prev = p.text; let went = true; const few = (R.turns?.length || 0) < 8 && turning++ < 14; // a film or a menu took the turns meant for this
-      if (few) { if (turning === 1) await cdp('/reader/', STEADY, 5000).catch(() => 0); p = await turn(p, async () => (went = await advance(p)) ? nextLine(prev, 3500) : p); } else went = await advance(p); if (!went) throw new Stop('game-exited', 'while turning pages'); await sleep(500);
+      if (few) { if (turning === 1) await cdp('/reader/', watcher(), 5000).catch(() => 0); p = await turn(p, async () => (went = await advance(p)) ? nextLine(prev, 3500) : p); } else went = await advance(p); if (!went) throw new Stop('game-exited', 'while turning pages'); await sleep(500);
     }
     p = await settle('', 2500); for (let i = 0; i < 4 && [...p.text].filter(c => /[ぁ-んァ-ヶ一-龠]/.test(c)).length < 8 && !isChoice(p); i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); } // 「……」 is too little to see come and go
     if (R.stuck && body(p) && p.text !== prev) R.stuck = false; /* a film, over by now */ say('log'); const up = await lineUp(p); if (!up && R.stuck) { R.stuck = false; log('stuck without a line: a title or a film'); } if (!WALK) { if (up) await backlog(p); else unjudged('log'); } /* RPG Maker has none */ p = await probe(); if (S.load && !S.loadFirst) try { say('load'); await loadAgain(p); p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } if (S.again) try { say('begin again'); begun = 'reopen'; oldLine = (await probe()).text; for (const s of S.again) await step(s); p = await reachText(); } catch (e) { log('begin again', e.code || e.message); unjudged('begin again'); p = await probe(); } say('close MeguLit'); await leaveMeguLit(p);
