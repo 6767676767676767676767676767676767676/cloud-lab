@@ -7,5 +7,8 @@ const about={textPlacePage:m=>Array.isArray(m?.lines)?m.lines.length+' '+(m.line
  galStatus:m=>typeof m?.hookSource==='string'?'source '+m.hookSource.trim().slice(0,8):typeof m?.dialogVisible==='boolean'?'dialog '+m.dialogVisible:m?.type==='readerInput'?'press':m?.type==='regionShown'?'region':''};
 for(const k of Object.keys(about)){const was=b[k];if(typeof was!=='function')continue;const now=function(m){const t=performance.now(),r=was.apply(this,arguments),s=about[k](m);if(s)mark(k,t,performance.now()-t,s);return r};b[k]=now;undo.push(()=>{if(b[k]===now)b[k]=was})}
 const shown=()=>[...document.querySelectorAll('.sentence-window .char-token')].filter(e=>e.textContent.trim()&&e.getBoundingClientRect().width&&e.checkVisibility({opacityProperty:true,visibilityProperty:true}));
-let was='';const frame=at=>{if(!run)return;requestAnimationFrame(frame);if(last&&at-last>25)mark('late frame',last,at-last,'');last=at;const s=shown().map(e=>e.textContent).join('');if(s!==was){was=s;mark('letters',performance.now(),0,[...s].length+' '+s.slice(-8))}};requestAnimationFrame(frame);
+let was='';/* the page's own work of a frame (scripts, style, layout, paint records), from the frame's start until the thread is free again. A late frame with
+   little of it was waiting for the picture to be drawn and shown, not for the page */
+const free=new MessageChannel();let begun=0;free.port1.onmessage=()=>{const d=performance.now()-begun;if(run&&d>8)mark('frame work',begun,d,'')};undo.push(()=>free.port1.close());
+const frame=at=>{if(!run)return;requestAnimationFrame(frame);begun=at;free.port2.postMessage(0);if(last&&at-last>25)mark('late frame',last,at-last,'');last=at;const s=shown().map(e=>e.textContent).join('');if(s!==was){was=s;mark('letters',performance.now(),0,[...s].length+' '+s.slice(-8))}};requestAnimationFrame(frame);
 window.__turnMarks={take(){const m=marks;marks=[];return JSON.stringify(m)},stop(){run=false;for(const u of undo)u()}};return 1})()
