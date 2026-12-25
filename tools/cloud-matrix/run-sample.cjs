@@ -299,7 +299,7 @@ async function loadAgain(p) {
 }
 /* A game that opens on its first line, or was left on one: untouched for ten seconds, that line has to be MeguLit's */
 async function standing() {
-  await sleep(10000); await dialogs(); const g = await game(); if (!g) return; await shot(begun + '-standing', { box: g.client }); const p = await probe(); log('standing', begun, p.text, p.rects.length); const list = (R.firsts ||= {})[begun] ||= [];
+  { const g = await game(); if (g && !g.fg) { log('behind another window', g.title); R.behind = true; await front(g); } } await sleep(10000); await dialogs(); const g = await game(); if (!g) return; await shot(begun + '-standing', { box: g.client }); const p = await probe(); log('standing', begun, p.text, p.rects.length); const list = (R.firsts ||= {})[begun] ||= [];
   if (body(p)) await firstLine(p); else list.push({ text: '(the line that stood there)', good: false, unread: true });
 }
 async function reachText() {
@@ -560,6 +560,7 @@ function finish() {
     await call('launch_display_save', { id: saved.id, display: 'embed' }).catch(e => log('display', e.detail));
     // The machine's code page is Western: a 32-bit game starts through the Japanese locale helper, the switch a player has in the library
     if (S.locale !== false && x86(exe)) await call('game_locale_mode', { id: saved.id, japanese: true });
+    const watch = cp.spawn(path.join(__dirname, 'guest', 'hang.exe'), [path.join(OUT, 'hang'), ...roots], { stdio: 'ignore', windowsHide: true }); watch.on('error', e => log('hang', e.message)); watch.unref(); // a game that stops answering leaves a dump
     const begin = async () => {
       say('launch'); await call('launch_prepare', { id: saved.id, mode: 'learn' }); 
       R.launch = await call('launch', { id: saved.id, mode: 'learn' }).catch(async e => { // a slow start: MeguLit gave up, the game goes on. A player would press the button again once it is there
@@ -574,6 +575,7 @@ function finish() {
       if (!(e instanceof Stop) || !['no-window', 'game-exited', 'megulit-launch'].includes(e.code) || alive() || left() < 8 * 60000) throw e;
       R.firstStart = { code: e.code, detail: String(e.detail || '').slice(0, 300), crash: crashes() }; log('first start', R.firstStart); await shot('first-start', { max: 1280 }); await sleep(8000); return begin();
     });
+    if (S.loadFirst && S.load) try { say('load'); const b = begun; await loadAgain(p); begun = b; p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } // options or a fight come soon: saved on the first lines
     say('lines'); let prev = '', back = 0; const met = new Map();
     const round = () => { if (p.text === prev) return false; const n = (met.get(p.text) || 0) + 1; met.set(p.text, n); return p.text && n > 2 && met.size < 5; }; // the same few sentences again and again: a settings screen's sample text, not the story
     const leaveSettings = async () => { why('settings-screen', p.text.slice(0, 30)); if (back++ > 1) throw new Stop('settings-stuck'); await shot('settings'); R.lines.length = 0; met.clear(); const g = await game(); if (MENU) { await front(g); await desk('key', VK.esc); } else await at(g, .5, .5, 'right'); await sleep(2500); p = await reachText(); prev = ''; };
@@ -596,11 +598,12 @@ function finish() {
       if (few) { if (turning === 1) await cdp('/reader/', STEADY, 5000).catch(() => 0); p = await turn(p, async () => (went = await advance(p)) ? nextLine(prev, 3500) : p); } else went = await advance(p); if (!went) throw new Stop('game-exited', 'while turning pages'); await sleep(500);
     }
     p = await settle('', 2500); for (let i = 0; i < 4 && [...p.text].filter(c => /[ぁ-んァ-ヶ一-龠]/.test(c)).length < 8 && !isChoice(p); i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); } // 「……」 is too little to see come and go
-    if (R.stuck && body(p) && p.text !== prev) R.stuck = false; /* a film, over by now */ say('log'); const up = await lineUp(p); if (!up && R.stuck) { R.stuck = false; log('stuck without a line: a title or a film'); } if (!WALK) { if (up) await backlog(p); else unjudged('log'); } /* RPG Maker has none */ p = await probe(); if (S.load) try { say('load'); await loadAgain(p); p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } if (S.again) try { say('begin again'); begun = 'reopen'; for (const s of S.again) await step(s); p = await reachText(); } catch (e) { log('begin again', e.code || e.message); unjudged('begin again'); p = await probe(); } say('close MeguLit'); await leaveMeguLit(p);
+    if (R.stuck && body(p) && p.text !== prev) R.stuck = false; /* a film, over by now */ say('log'); const up = await lineUp(p); if (!up && R.stuck) { R.stuck = false; log('stuck without a line: a title or a film'); } if (!WALK) { if (up) await backlog(p); else unjudged('log'); } /* RPG Maker has none */ p = await probe(); if (S.load && !S.loadFirst) try { say('load'); await loadAgain(p); p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } if (S.again) try { say('begin again'); begun = 'reopen'; for (const s of S.again) await step(s); p = await reachText(); } catch (e) { log('begin again', e.code || e.message); unjudged('begin again'); p = await probe(); } say('close MeguLit'); await leaveMeguLit(p);
     if (S.rejoin) { // MeguLit alone comes back to the game it left
       say('rejoin'); begun = 'rejoin'; clock = Date.now(); arm(LIMIT); if (startTask(['up', APP])) { await sleep(6000); try { await begin(); } catch (e) { why('rejoin-unread', `${e.code || ''} ${e.detail || e.message}`); } }
       cp.spawnSync('taskkill', ['/F', '/T', '/IM', 'MeguLit.exe'], { windowsHide: true }); await sleep(2000); }
     await again(exe, begin);
+    if (S.survey && left() > 60000) { say('survey'); try { for (const s of S.survey) await step(s); } catch (e) { log('survey', e.message); } } // pictures of the pages a sample's save and title steps are written from
   } catch (e) { if (!(e instanceof Stop)) log(e.stack); why(e.code && e instanceof Stop ? e.code : 'harness', e.detail || e.message); await shot('stopped').catch(() => 0); R.early = EARLY.has(e.code) || /^megulit/.test(e.code) || !(e instanceof Stop);
     if (exe && ['no-window', 'game-exited', 'megulit-launch'].includes(e.code) && !R.lines.length) await alone(exe).catch(x => log('alone', x.message)); }
   finish();

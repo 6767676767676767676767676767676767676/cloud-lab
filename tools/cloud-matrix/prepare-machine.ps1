@@ -15,6 +15,7 @@ Step 'desktop'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $desk = Join-Path $PSScriptRoot 'guest\desk.exe'
 & $csc /nologo /optimize+ /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/out:$desk" (Join-Path $PSScriptRoot 'guest\desk.cs'); if ($LASTEXITCODE) { throw 'desk.cs' }
+& (Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe') /nologo /platform:x86 "/out:$(Join-Path (Split-Path $desk) 'hang.exe')" (Join-Path $PSScriptRoot 'guest\hang.cs'); if ($LASTEXITCODE) { throw 'hang.cs' }
 "minimize`nres`t1920`t1080" | & $desk
 
 Step 'runtimes from Microsoft'
