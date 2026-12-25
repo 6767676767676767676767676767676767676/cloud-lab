@@ -520,6 +520,28 @@ async function blackFrames(p, exe) {
   const [run, args] = S.locale !== false && x86(exe) ? localeHelper() : [exe, null]; stages.push([begun, Date.now()]); cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('alone', e.message)).unref();
   let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } if (!g) throw new Stop('no-window', 'without MeguLit'); await sleep(6000); for (const s of S.steps || []) await step(s); await look('game');
 }
+/* CLOUD_TURNS=black-fixed: with MeguLit, then the game by itself, both led by the sample's own steps alone, so that a MeguLit that cannot read the game will do.
+   CLOUD_TURNS=black-join: the game by itself first, then MeguLit joins that same process */
+function asPlayer(exe) { // with a player's rights, like MeguLit: not the runner's
+  const [run, args] = S.locale !== false && x86(exe) ? localeHelper() : [exe, null], file = path.join(APP, '..', 'alone.cmd'); fs.writeFileSync(file, `@echo off\r\nchcp 65001 >nul\r\nstart "" /d "${path.dirname(exe)}" "${run}" ${args ? [...args, exe].map(a => `"${a}"`).join(' ') : ''}\r\n`); R.aloneBy = [path.basename(run), ...(args || [])];
+  const ps = `$ErrorActionPreference='Stop'; $a=New-ScheduledTaskAction -Execute cmd.exe -Argument '/c "${file}"'; $p=New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\\$env:USERNAME" -LogonType Interactive -RunLevel Limited; $s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -Priority 4; Register-ScheduledTask -TaskName cloud-matrix-alone -Action $a -Principal $p -Settings $s -Force | Out-Null; Start-ScheduledTask -TaskName cloud-matrix-alone`;
+  const q = cp.spawnSync('powershell', ['-NoProfile', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 60000 }); if (q.status) throw new Stop('alone', q.stderr);
+}
+async function profile(who) {
+  const g = await game(); if (!g) return; const all = await desk('wins'), above = []; for (const w of all) { if (w.hwnd === g.hwnd) break; if (!w.min && w.rect[0] < g.client[0] + g.client[2] && w.rect[0] + w.rect[2] > g.client[0] && w.rect[1] < g.client[1] + g.client[3] && w.rect[1] + w.rect[3] > g.client[1]) above.push([w.title, w.cls, path.basename(w.path), w.rect]); }
+  const q = await desk('proc', g.pid, g.hwnd), env = Object.fromEntries((q.env || []).filter(e => e.indexOf('=') > 0).map(e => [e.slice(0, e.indexOf('=')), e.slice(e.indexOf('=') + 1)])), layers = ['HKCU', 'HKLM'].map(k => (cp.spawnSync('reg', ['query', k + '\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers'], { encoding: 'utf8', windowsHide: true }).stdout || '').trim());
+  (R.profiles ||= {})[who] = { ...q, env, layers, rect: g.rect, client: g.client, front: g.fg, above }; log('profile', who, q.admin, g.rect, g.client, g.fg, above.length, (q.dlls || []).length); save();
+}
+async function fourTimes(who) { for (let i = 0; i < 4; i++) { const g = await game(); if (g) await front(g); await sleep(3000); if (!i) await profile(who); await still(who, i); const h = await game(); R.black[R.black.length - 1].front = h?.fg; if (h) await at(h, .5, .35); } }
+async function windowCome() { let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } if (!g) throw new Stop(alive() ? 'no-window' : 'game-exited'); await sleep(6000); return g; }
+async function blackFixed(exe, id, join) {
+  const launch = () => call('launch_prepare', { id, mode: 'learn' }).then(() => call('launch', { id, mode: 'learn' })).then(v => { R.launch = v; }, e => { R.launchFailed = String(e.detail || e.message).slice(0, 300); log('launch', R.launchFailed); });
+  const alone = async () => { asPlayer(exe); await windowCome(); for (const s of S.steps || []) await step(s); };
+  if (join) { say('alone first'); await alone(); await fourTimes('before'); say('join'); await launch(); await sleep(12000); await fourTimes('joined'); return; }
+  say('launch'); await launch(); await windowCome(); for (const s of S.steps || []) await step(s); await fourTimes('megulit'); const was = (await game())?.rect;
+  say('without MeguLit'); clock = Date.now(); arm(LIMIT); cp.spawnSync('taskkill', ['/F', '/T', '/IM', 'MeguLit.exe'], { windowsHide: true }); if (!await stopGame()) throw new Stop('restart-unread', 'the game would not close');
+  await alone(); await fourTimes('game'); const g = await game(); if (g && was && g.rect.some((v, i) => Math.abs(v - was[i]) > 2)) { R.moved = [g.rect, was]; await desk('put', g.hwnd, ...was); await sleep(1500); await fourTimes('game-same-place'); }
+}
 /* CLOUD_TURNS=black-states: the same line all the time, one thing of MeguLit's less at a time */
 async function blackStates() {
   const count = async (who, hwnd) => { for (let i = 0; i < 3; i++) { await sleep(1500); await still(who, i, 6000, hwnd); } }, altH = async () => { await front(await game()); await desk('key', VK.h, 'alt'); await sleep(2500); };
@@ -689,6 +711,7 @@ function finish() {
     await call('launch_display_save', { id: saved.id, display: 'embed' }).catch(e => log('display', e.detail));
     // The machine's code page is Western: a 32-bit game starts through the Japanese locale helper, the switch a player has in the library
     if (S.locale !== false && x86(exe)) await call('game_locale_mode', { id: saved.id, japanese: true });
+    if (/^black-(fixed|join)$/.test(process.env.CLOUD_TURNS || '')) { await blackFixed(exe, saved.id, process.env.CLOUD_TURNS === 'black-join'); return finish(); }
     if (many) { await opens(exe, +many[1], async () => { await call('launch_prepare', { id: saved.id, mode: 'learn' }); await call('launch', { id: saved.id, mode: 'learn' }); }); return finish(); }
     const watch = cp.spawn(path.join(__dirname, 'guest', 'hang.exe'), [path.join(OUT, 'hang'), ...roots], { stdio: 'ignore', windowsHide: true }); watch.on('error', e => log('hang', e.message)); watch.unref(); // a game that stops answering leaves a dump
     const begin = async () => {

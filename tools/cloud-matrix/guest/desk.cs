@@ -49,6 +49,27 @@ static class Desk {
   [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint a, bool i, uint pid);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int f, StringBuilder s, ref int n);
+  [DllImport("kernel32.dll")] static extern bool IsWow64Process(IntPtr h, out bool w);
+  [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr h, IntPtr at, byte[] b, IntPtr n, out IntPtr got);
+  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int cls, byte[] b, int n, out int got);
+  [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr h, uint a, out IntPtr t);
+  [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr t, int cls, byte[] b, int n, out int got);
+  [DllImport("psapi.dll")] static extern bool EnumProcessModulesEx(IntPtr h, IntPtr[] m, int n, out int need, uint filter);
+  [DllImport("psapi.dll", CharSet = CharSet.Unicode)] static extern uint GetModuleFileNameEx(IntPtr h, IntPtr m, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  static byte[] Peek(IntPtr h, long at, int n) { var b = new byte[n]; IntPtr got; return ReadProcessMemory(h, new IntPtr(at), b, new IntPtr(n), out got) ? b : new byte[n]; }
+  /* how a process was started: command line, parent, environment, rights, and the libraries in it */
+  static object Proc(uint pid, IntPtr w) {
+    var h = OpenProcess(0x1410, false, pid); if (h == IntPtr.Zero) return new { error = "not opened" };
+    try {
+      bool wow; IsWow64Process(h, out wow); int got; var basic = new byte[48]; NtQueryInformationProcess(h, 0, basic, 48, out got); uint parent = (uint)BitConverter.ToInt64(basic, 40); string line; byte[] env;
+      if (wow) { var q = new byte[8]; NtQueryInformationProcess(h, 26, q, 8, out got); long p = BitConverter.ToUInt32(Peek(h, BitConverter.ToInt64(q, 0) + 0x10, 4), 0); var u = Peek(h, p + 0x40, 8); line = Encoding.Unicode.GetString(Peek(h, BitConverter.ToUInt32(u, 4), BitConverter.ToUInt16(u, 0))); env = Peek(h, BitConverter.ToUInt32(Peek(h, p + 0x48, 4), 0), (int)Math.Min(65536, BitConverter.ToUInt32(Peek(h, p + 0x290, 4), 0))); }
+      else { long p = BitConverter.ToInt64(Peek(h, BitConverter.ToInt64(basic, 8) + 0x20, 8), 0); var u = Peek(h, p + 0x70, 16); line = Encoding.Unicode.GetString(Peek(h, BitConverter.ToInt64(u, 8), BitConverter.ToUInt16(u, 0))); env = Peek(h, BitConverter.ToInt64(Peek(h, p + 0x80, 8), 0), (int)Math.Min(65536, BitConverter.ToInt64(Peek(h, p + 0x3F0, 8), 0))); }
+      IntPtr t; bool admin = false; if (OpenProcessToken(h, 8, out t)) { var e = new byte[4]; GetTokenInformation(t, 20, e, 4, out got); admin = e[0] != 0; CloseHandle(t); }
+      var m = new IntPtr[1024]; int need; var dlls = new List<string>(); if (EnumProcessModulesEx(h, m, m.Length * IntPtr.Size, out need, 3)) for (int i = 0; i < Math.Min(m.Length, need / IntPtr.Size); i++) { var s = new StringBuilder(1024); GetModuleFileNameEx(h, m[i], s, 1024); dlls.Add(s.ToString()); }
+      return new { wow, line, parent, parentPath = PathOf(parent), admin, env = Encoding.Unicode.GetString(env).Split('\0'), style = GetWindowLong(w, -16).ToString("x8"), ex = GetWindowLong(w, -20).ToString("x8"), dlls };
+    } finally { CloseHandle(h); }
+  }
   static readonly Dictionary<string, Bitmap> Frames = new Dictionary<string, Bitmap>();
   static string PathOf(uint pid) { var h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return ""; var s = new StringBuilder(1024); int n = 1024; bool ok = QueryFullProcessImageName(h, 0, s, ref n); CloseHandle(h); return ok ? s.ToString() : ""; }
   static List<object> Wins() {
@@ -146,6 +167,8 @@ static class Desk {
       case "seen": { var o = new List<string>(); if (Seen.Count == 0) return o; var k = Seen[a[1] == "last" ? Seen.Count - 1 : 0]; foreach (var f in Seen) { var s = new StringBuilder(); for (int i = 2; i + 3 < a.Length; i += 4) {
             var r = Rectangle.Intersect(new Rectangle(0, 0, Part.Width, Part.Height), new Rectangle(n(i) - Part.X, n(i + 1) - Part.Y, n(i + 2), n(i + 3))); double spread = 0, like = r.Width < 4 || r.Height < 4 ? 0 : Like(k, f, r, out spread); s.Append(spread < 10 ? '-' : like >= .5 ? '1' : '0'); } o.Add(s.ToString()); } return o; }
       case "away": { Away = false; var w = new IntPtr(long.Parse(a[1])); int x = n(2), y = n(3); if (a.Length < 5) return SetWindowPos(w, IntPtr.Zero, x, y, 0, 0, 0x15); Thread.Sleep(60); Away = true; new Thread(() => { while (Away) { SetWindowPos(w, IntPtr.Zero, x, y, 0, 0, 0x15); Thread.Sleep(20); } }) { IsBackground = true }.Start(); return true; } // "keep": put there again and again, MeguLit brings its window back
+      case "put": return SetWindowPos(new IntPtr(long.Parse(a[1])), IntPtr.Zero, n(2), n(3), n(4), n(5), 0x14);
+      case "proc": return Proc(uint.Parse(a[1]), new IntPtr(long.Parse(a[2])));
       case "levels": { var o = new List<double>(); foreach (var f in Seen) { long t = 0; foreach (var v in f) t += v; o.Add(Math.Round((double)t / f.Length, 1)); } return o; }
       case "pick": { var f = Seen[n(1)]; var b = new Bitmap(Part.Width, Part.Height, PixelFormat.Format24bppRgb); var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb); var row = new byte[b.Width * 3];
         for (int y = 0; y < b.Height; y++) { for (int x = 0; x < b.Width; x++) row[x * 3] = row[x * 3 + 1] = row[x * 3 + 2] = f[y * b.Width + x]; Marshal.Copy(row, 0, d.Scan0 + y * d.Stride, row.Length); } b.UnlockBits(d); Bitmap old; if (Frames.TryGetValue(a[2], out old)) old.Dispose(); Frames[a[2]] = b; return true; }
