@@ -193,7 +193,7 @@ function runtimes() {
   });
 }
 /* MeguLit's own copy of Locale Emulator, with a Japanese profile: [program, its first arguments] */
-function japanese() {
+function localeHelper() {
   const dir = path.join(APP, '..', 'dl', 'le'); if (!extract(path.join(APP, 'cache', 'Locale.Emulator.2.5.0.1.zip'), dir)) throw new Stop('unpack', 'locale helper');
   const at = walk(dir).find(x => /^LEInstaller\.exe$/i.test(path.basename(x.f))).f; // two of its libraries are inside its installer
   cp.execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(APP, 'core', 'extract-locale.ps1'), '-Installer', at, '-OutputDirectory', path.dirname(at)], { windowsHide: true });
@@ -202,7 +202,7 @@ function japanese() {
   return [le, ['-runas', id]];
 }
 /* An old setup program that only works on a Japanese Windows, started from a path without Japanese in it */
-function japaneseStart(file) { const [le, args] = japanese(), plain = path.join(GAMES, 'setup'); fs.renameSync(path.dirname(file), plain); return [le, [...args, path.join(plain, path.basename(file))], plain]; }
+function japaneseStart(file) { const [le, args] = localeHelper(), plain = path.join(GAMES, 'setup'); fs.renameSync(path.dirname(file), plain); return [le, [...args, path.join(plain, path.basename(file))], plain]; }
 /* A setup program with its own pictures and no silent switch: its windows are answered like a player does, Enter first, then its buttons */
 async function wizard(file) {
   const old = new Set((await desk('wins')).map(w => w.hwnd)), s = S.wizard === true ? { f: file } : find(walk(GAMES), S.wizard); if (!s) throw new Stop('unpack', 'no ' + S.wizard);
@@ -443,7 +443,7 @@ async function sideBySide(p, exe) {
   }
   const T = tape; tape = null; say('without MeguLit'); begun = 'alone'; clock = Date.now(); arm(LIMIT);
   cp.spawnSync('taskkill', ['/F', '/T', '/IM', 'MeguLit.exe'], { windowsHide: true }); if (!await stopGame()) throw new Stop('restart-unread', 'the game would not close');
-  const [run, args] = S.locale !== false && x86(exe) ? japanese() : [exe, null]; stages.push([begun, Date.now()]); cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('alone', e.message)).unref();
+  const [run, args] = S.locale !== false && x86(exe) ? localeHelper() : [exe, null]; stages.push([begun, Date.now()]); cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('alone', e.message)).unref();
   let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } if (!g) throw new Stop('no-window', 'without MeguLit'); await shot('window-alone', { max: 1280 }); log('alone window', g.client);
   let last = Date.now(), m = null;
   for (const [i, e] of T.entries()) {
@@ -605,7 +605,7 @@ function finish() {
     if (S.wizard) { say('setup'); exe = await wizard(setup); } softwareDrawing(exe);
     clock = Date.now(); arm(LIMIT);
     const many = /^opens-(\d+)(-bare)?$/.exec(process.env.CLOUD_TURNS || ''); if (many) arm(50 * 60000);
-    if (many?.[2]) { const [run, args] = S.locale !== false && x86(exe) ? japanese() : [exe, null]; await opens(exe, +many[1], async () => { cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('open', e.message)).unref(); }); return finish(); }
+    if (many?.[2]) { const [run, args] = S.locale !== false && x86(exe) ? localeHelper() : [exe, null]; await opens(exe, +many[1], async () => { cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('open', e.message)).unref(); }); return finish(); }
     say('megulit'); if (!startTask(['up', APP])) throw new Stop('megulit-start', 'no debugging port'); await sleep(5000);
     const title = path.basename(path.dirname(exe)); const saved = await call('save_game', { title, executable: exe, titleAuto: true }); await sleep(4000);
     const home = JSON.parse(String(await svc('home', {}))); const rec = home.games?.find(g => g.id === saved.id); R.found = rec && { engine: rec.engine, title: rec.title }; log('library', rec || 'not listed'); await shot('library', { max: 1280 });
