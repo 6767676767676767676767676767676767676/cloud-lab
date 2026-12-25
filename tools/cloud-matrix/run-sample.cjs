@@ -278,8 +278,11 @@ async function pressButton(g) {
 }
 /* One of the first lines after the story began: is it MeguLit's, with the original hidden? By two pictures, with the reader page and without */
 let begun = 'first';
+/* MeguLit's own main window lying on the game's: a picture of that is not a picture of the line. The list comes from the top down */
+async function covering(g) { for (const w of await desk('wins')) { if (w.hwnd === g.hwnd) return ''; if (/\\MeguLit\.exe$/i.test(w.path) && w.title !== 'MeguLit tools' && !w.min && w.client[2] > 600 && w.client[3] > 400 && w.rect[0] < g.client[0] + g.client[2] && w.rect[0] + w.rect[2] > g.client[0] && w.rect[1] < g.client[1] + g.client[3] && w.rect[1] + w.rect[3] > g.client[1]) return w.title || w.cls; } return ''; }
 async function firstLine(p, again_) {
-  const list = (R.firsts ||= {})[begun] ||= []; if (list.length > 11 || list.some(l => l.good)) return; await sleep(900); const q = await probe(); if (q.text.startsWith(p.text)) p = q; const g = await game(), o = await origin(); if (!g) return;
+  const list = (R.firsts ||= {})[begun] ||= []; if (list.length > 11 || list.some(l => l.good)) return; await sleep(900); const q = await probe(); if (q.text.startsWith(p.text)) p = q; let g = await game(); if (!g) return;
+  const over = await covering(g); if (over) { (R.covered ||= []).push({ when: begun, text: p.text.slice(0, 20), by: over, shot: await shot('covered') }); log('game window behind', over); await desk('front', g.hwnd); await sleep(1200); g = await game() || g; } const o = await origin();
   await desk('grab', 'on'); await readerVisible(false); await sleep(350); await desk('grab', 'bare'); await readerVisible(true); const on = median(await ink('on', p.rects, o)), bare = median(await ink('bare', p.rects, o));
   const parts = []; for (const r of p.rects) parts.push(await desk('diff', 'on', 'bare', r[0] + o[0], r[1] + o[1], r[2], r[3])); const part = median(parts);
   if (!again_ && Math.max(on, bare, part) < .03) { await sleep(2500); const q = await probe(); if (body(q)) return firstLine(q, true); } // the text came before the picture: a scene still fading in
