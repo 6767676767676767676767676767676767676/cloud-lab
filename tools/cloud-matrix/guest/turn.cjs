@@ -26,6 +26,8 @@ function gap(frames) {
 }
 /* the moment the old line was gone */
 function emptied(frames) { let last = -1; frames.forEach((f, i) => { if (f.old.filter(Boolean).length > f.old.length * .2) last = i; }); return frames[last + 1]?.t ?? 0; }
+/* the moment the first letter of the new line stood there; 0: never seen */
+function arrived(frames) { const from = emptied(frames); return frames.find(f => f.t >= from && f.fresh.some(Boolean))?.t ?? 0; }
 /* the page's changes [{ t, g: letters }] and the window's [[t, shown, x, y, [l, t, r, b, ...] or null]] (region boxes, null: whole window) as frames */
 function merge(states, windows, set) {
   const times = [...new Set([...states.map(s => s.t), ...windows.map(w => w[0])])].sort((a, b) => a - b), at = (list, t, of) => list.filter(x => of(x) <= t).pop() || list[0], from = states[0]?.t ?? 0;
@@ -34,6 +36,6 @@ function merge(states, windows, set) {
     const seen = a => open(a) && s.g.some(b => near(a, b)); return { t, old: set.old.map(seen), fresh: [...set.fresh.map(seen), !set.same && s.g.some(b => open(b) && !set.old.some(a => near(a, b)))] }; // or any other new letter: a line may come and be followed by the next one while the script waits
   });
 }
-/* the part of a gap that is MeguLit's: by the logs where they tell; else beyond what the same box stands empty with MeguLit closed */
-const ours = (t, own) => t.clock?.given ? t.least ?? t.extra : t.gap === null || t.gap === undefined ? 0 : Math.max(0, t.gap - (own ?? 0));
-module.exports = { ours, plan, blinks, gap, emptied, merge };
+/* the part of a gap that is MeguLit's: by the logs where they tell; else all of it, and nobody knows whose: a pause the game makes before some lines only is not in the lines looked at with MeguLit closed */
+const ours = t => t.clock?.given ? t.least ?? t.extra : t.gap === null || t.gap === undefined ? 0 : t.gap;
+module.exports = { ours, plan, blinks, gap, emptied, arrived, merge };
