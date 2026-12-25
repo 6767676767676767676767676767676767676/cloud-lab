@@ -301,6 +301,7 @@ async function again(exe, begin) {
 }
 /* Saves here, goes on two lines and loads: the saved line has to be MeguLit's at once. Where it never came to MeguLit it counts as a line missed, and the ones after it are looked at */
 async function loadAgain(p) {
+  if (S.saveAt) for (let i = 0; i < 40 && !p.text.includes(S.saveAt); i++) { const was = p.text; if (isChoice(p)) await choice(p); else await advance(p); p = await nextLine(was, 3500); } // one line in particular, wherever the story has it
   p = await settle('', 2500); const saved = p.text; if (!body(p)) return unjudged('load'); const look = async name => { const g = await game(); await readerVisible(false); await sleep(350); await desk('grab', name); await readerVisible(true); return g; }; await look('saved'); for (const s of S.save || []) await step(s);
   for (let i = 0; i < 2; i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); } if (p.text === saved || !p.text) return unjudged('load');
   await look('ahead'); begun = 'load'; for (const s of S.load) await step(s); const there = () => p.text === saved || p.text.length > 3 && (saved.includes(p.text) || p.text.includes(saved)), back = async () => { for (const until = Date.now() + 6000; !there() && Date.now() < until;) { await sleep(400); p = await probe(); } }; await back();
