@@ -39,7 +39,7 @@ async function game() { return (await desk('wins')).filter(w => inside(w.path) &
 function alive() { try { return cp.execFileSync('powershell', ['-NoProfile', '-Command', "Get-Process | Where-Object Path | ForEach-Object Path"], { encoding: 'utf8' }).split(/\r?\n/).some(inside); } catch { return true; } }
 async function front(g) { if (!g.fg) await desk('front', g.hwnd); }
 async function at(g, fx, fy, button) { await front(g); await desk('click', Math.round(g.client[0] + g.client[2] * fx), Math.round(g.client[1] + g.client[3] * fy), button || 'left', S.press || 70); } // press: a game that looks at the mouse only a few times a second here
-const turnOf = require('./guest/turn.cjs');
+const turnOf = require('./guest/turn.cjs'), turnLog = require('./guest/turnlog.cjs');
 const VK = { enter: 0x0D, esc: 0x1B, space: 0x20, ctrl: 0x11, down: 0x28, up: 0x26, left: 0x25, right: 0x27, z: 0x5A, x: 0x58, h: 0x48 };
 
 const MENU = /Ren'Py|Unity/.test(S.engine); // a right click opens the save menu there: never sent, the log is left by turning the wheel back
@@ -355,13 +355,6 @@ async function pictures(set, o, times) { // what the screen showed, as frames; l
   const keep = set.old.map((_, i) => i).filter(i => old[0][i] === '1' && (!set.same || old[end][i] === '1')), kept = set.fresh.map((_, i) => i).filter(i => fresh[0][i] !== '-');
   return times.map((t, k) => ({ t, old: keep.map(i => old[k][i] === '1'), fresh: kept.map(i => fresh[k][i] === '1') }));
 }
-/* When MeguLit first heard of a line: before that the game itself had nothing to show */
-function heard(text, from, to) {
-  const dir = path.join(APP, 'logs'), key = text.replace(/\s/g, '').slice(0, 5); let first = 0; if (key.length < 2) return 0;
-  for (const f of fs.readdirSync(dir).filter(f => /^hook-diagnostics/.test(f))) { const p = path.join(dir, f), size = fs.statSync(p).size, n = Math.min(size, 4 << 20), b = Buffer.alloc(n), fd = fs.openSync(p, 'r'); fs.readSync(fd, b, 0, n, size - n); fs.closeSync(fd);
-    for (const l of b.toString('utf8').split('\n')) { if (!l.replace(/[\s　]/g, '').includes(key)) continue; const t = Date.parse(l.slice(0, 23) + 'Z'); if (t >= from - 400 && t <= to + 400 && (!first || t < first)) first = t; } }
-  return first;
-}
 async function turn(p, go) {
   const g = await game(), w = (await desk('wins')).find(x => x.title === 'MeguLit tools'), o = w ? w.client : [0, 0, 0, 0], was = (await PAGE.take()).pop()?.g || []; let on = false; try { on = !!g && await watch(g, was, o, w ? w.hwnd : 0); } catch (e) { log('watch', e.message); }
   if (on) await sleep(150); const q = await go(); if (!on) return q;
@@ -369,8 +362,8 @@ async function turn(p, go) {
     const { times, windows } = await desk('watched'), end = times[times.length - 1], states = (await PAGE.take()).filter(s => s.t <= end), now = states[states.length - 1]?.g || []; if (times.length < 2 || !now.length) return q;
     const set = turnOf.plan(was, now), steps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b), step = steps[steps.length >> 1], fast = step <= 17.5 && steps[Math.floor(steps.length * .9)] <= 25;
     const A = await pictures(set, o, times), B = turnOf.merge(states, windows, set), T = { line: q.text.slice(0, 16), same: set.same, by: fast ? 'screen' : 'page', step: Math.round(step * 10) / 10 }, of = f => set.same ? { blinks: turnOf.blinks(f).map(({ t, ...b }) => ({ at: Math.round(t - times[0]), ...b })) } : { gap: turnOf.gap(f) };
-    T.screen = of(A); T.page = of(B); const s = T[T.by]; if (set.same) T.blinks = s.blinks.length ? s.blinks : T.screen.blinks; /* a slow camera may miss one, but what it saw was there */ else T.gap = s.gap ?? T.page.gap;
-    if (T.gap > EMPTY) { const f = T[T.by].gap !== null ? (fast ? A : B) : B, from = turnOf.emptied(f); await sleep(600); const h = heard(set.fresh.length ? now.slice(now.indexOf(set.fresh[0])).map(a => a[0]).join('') : '', from, from + T.gap); if (h) { T.heard = Math.round(h - from); T.late = Math.round(Math.min(T.gap, from + T.gap - h)); }
+    T.screen = of(A); T.page = of(B); const s = T[T.by]; if (set.same) T.blinks = s.blinks.length ? s.blinks : T.screen.blinks; /* a slow camera may miss one, but what it saw was there */ else T.gap = s.gap ?? T.page.gap; if (!set.same && T.page.gap !== null && T.page.gap < T.gap - 50) { T.by = 'page'; T.gap = T.page.gap; } // the pictures only look for the last line's letters
+    if (T.gap > EMPTY) { const f = T.by === 'screen' && T.screen.gap !== null ? A : B, from = turnOf.emptied(f); await sleep(600); const c = turnLog.clock(turnLog.read(path.join(APP, 'logs')), set.fresh.length ? now.slice(now.indexOf(set.fresh[0])).map(a => a[0]).join('') : '', from - 1500, from + T.gap + 400); T.clock = Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v && Math.round(v - from)])); Object.assign(T, turnLog.share(T.gap, from, c));
       /* what MeguLit's page held at each moment around it, beside pictures of the same moments: letters on the screen that the page does not have are the game's own */
       T.page_ = states.filter(s => s.t > from - 300 && s.t < from + T.gap + 300).map(s => [Math.round(s.t - from), s.g.length, s.g.slice(0, 6).map(a => a[0]).join('')]); T.shape = windows.filter(w => w[0] > from - 300 && w[0] < from + T.gap + 300).map(w => [Math.round(w[0] - from), w[1], w[4] ? w[4].length / 4 : -1]);
       if (R.turns?.filter(x => x.strip).length > 3) { /* enough */ } else { T.strip = []; for (const d of [-40, 0, 35, 70, 105, 140, 210, T.gap + 60]) { const k = times.findIndex(t => t - from >= d); if (k < 0) continue; await desk('pick', k, 'turn-now'); T.strip.push([Math.round(times[k] - from), await shot('strip', { frame: 'turn-now' })]); } } }
@@ -469,8 +462,8 @@ async function leaveMeguLit(p) {
   await sleep(1500); const h = await game(); X.megulitGone = !up; X.gameAlive = !!h; X.after = processes(); if (!h) { X.crash = crashes(); await shot('megulit-closed-no-game'); log('exit', X); return; }
   await desk('grab', 'left'); await shot('megulit-closed', { box: h.client, frame: 'left' }); /* where the line stands: a person or a sky that moves behind it says nothing */ const q = p.rects.filter(r => r[2] > 0 && r[3] > 0), l = Math.min(...q.map(r => r[0])), t = Math.min(...q.map(r => r[1])), at_ = q.length ? [l + o[0], t + o[1], Math.max(...q.map(r => r[0] + r[2])) - l, Math.max(...q.map(r => r[1] + r[3])) - t].map(Math.round) : h.client; X.toOwn = await desk('diff', 'left', 'own', ...at_); X.toHidden = await desk('diff', 'left', 'hidden', ...at_);
   const letters = q.map(r => ['', ...r]); // how long the game itself leaves the box empty: the new line begins where the old one did
-  for (let i = 0; i < 2; i++) { const on = !i && await watch(h, letters, o, 0).catch(() => false); if (on) await sleep(150); if (S.advance && S.advance !== 'click') { await front(h); await desk('key', VK[S.advance]); } else await at(h, ...(S.at || [.5, .35])); await sleep(2200);
-    if (on) try { const { times } = await desk('watched'), f = await pictures({ same: false, old: letters, fresh: letters.slice(0, 3) }, o, times); R.ownGap = turnOf.gap(f); log('own gap', R.ownGap); } catch (e) { log('own gap', e.message); } await shot('megulit-closed-next', { box: h.client }); }
+  for (let i = 0; i < 4; i++) { const on = i < 3 && await watch(h, letters, o, 0).catch(() => false); if (on) await sleep(150); if (S.advance && S.advance !== 'click') { await front(h); await desk('key', VK[S.advance]); } else await at(h, ...(S.at || [.5, .35])); await sleep(2200);
+    if (on) try { const { times } = await desk('watched'), f = await pictures({ same: false, old: letters, fresh: letters.slice(0, 3) }, o, times); (R.ownGaps ||= []).push(turnOf.gap(f)); R.ownGap = median(R.ownGaps.filter(v => v !== null)) ?? null; log('own gap', R.ownGaps); } catch (e) { log('own gap', e.message); } await shot('megulit-closed-next', { box: h.client }); }
   for (const s of S.afterClose || []) await step(s); // the same clicks without MeguLit: whose fault it was that nothing happened
 }
 function judge() {
@@ -487,8 +480,8 @@ function judge() {
   if (R.backlog?.over?.drawn > .01 && R.backlog.over.share >= .3) why('log-overlap', JSON.stringify(R.backlog.over));
   if (R.backlog?.line) { const b = R.backlog.line; if (b.ruby[0] && !b.ruby[1] || b.cn[0] && !b.cn[1]) why('log-line-bare', JSON.stringify(b)); }
   if (R.steady) { const s = R.steady; if (s.retyped.length) why('twitch-retyped', `${s.retyped.length} in ${s.lines} lines, ${s.retyped[0].gap} ms`); if (!s.sizes.length && s.across?.length) why('twitch-size', `${s.across.length}: ${s.across[0].from} > ${s.across[0].to} (readings of like lines)`); if (s.sizes.length) why('twitch-size', `${s.sizes.length}: ${s.sizes[0].c} ${s.sizes[0].from} > ${s.sizes[0].to}${s.sizes[0].reading ? ' (reading)' : ''}`); }
-  if (R.turns) { const b = R.turns.filter(t => t.blinks?.length), e = R.turns.filter(t => (t.late ?? t.gap) > EMPTY), by = [...new Set(R.turns.map(t => t.by))].join('+'); if (b.length) why('turn-blink', `${b.length}/${R.turns.filter(t => t.same).length} turns, ${Math.max(...b.flatMap(t => t.blinks.map(x => x.ms)))} ms, by ${by}`);
-    if (e.length) why('turn-empty', `${e.length}/${R.turns.filter(t => !t.same).length} turns, ${median(e.map(t => t.gap))} ms, of it after the text was there ${median(e.map(t => t.late ?? -1))}, game alone ${R.ownGap ?? '?'}, by ${by}`); }
+  if (R.turns) { const b = R.turns.filter(t => t.blinks?.length), e = R.turns.filter(t => (t.least ?? t.extra ?? t.gap) > EMPTY), by = [...new Set(R.turns.map(t => t.by))].join('+'); if (b.length) why('turn-blink', `${b.length}/${R.turns.filter(t => t.same).length} turns, ${Math.max(...b.flatMap(t => t.blinks.map(x => x.ms)))} ms, by ${by}`);
+    if (e.length) why('turn-empty', `${e.length}/${R.turns.filter(t => !t.same).length} turns, ${median(e.map(t => t.gap))} ms, of it ours ${median(e.map(t => t.least ?? t.extra ?? -1))}, game alone ${R.ownGap ?? '?'}, by ${by}`); }
   if (R.buttons?.some(b => b.kept)) why('button-dead', R.buttons.filter(b => b.kept).map(b => b.name).join(' '));
   if (R.word && !R.word.popup) why('word-dead'); if (R.word && !R.word.sameLine) why('word-click-advanced'); if (R.stuck) why('stuck'); if (R.lost && L.length < 4) why('walk-lost');
   if (R.choices.some(c => c.items.length && !c.taken)) why('choice-dead');

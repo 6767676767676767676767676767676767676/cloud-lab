@@ -31,7 +31,7 @@ function merge(states, windows, set) {
   const times = [...new Set([...states.map(s => s.t), ...windows.map(w => w[0])])].sort((a, b) => a - b), at = (list, t, of) => list.filter(x => of(x) <= t).pop() || list[0], from = states[0]?.t ?? 0;
   return times.filter(t => t >= from).map(t => {
     const s = at(states, t, x => x.t), w = at(windows, t, x => x[0]), open = a => { if (!w) return true; if (!w[1]) return false; const r = w[4]; if (!r) return true; const x = a[1] + a[3] / 2, y = a[2] + a[4] / 2; for (let k = 0; k < r.length; k += 4) if (x >= r[k] && y >= r[k + 1] && x < r[k + 2] && y < r[k + 3]) return true; return false; };
-    const seen = a => open(a) && s.g.some(b => near(a, b)); return { t, old: set.old.map(seen), fresh: set.fresh.map(seen) };
+    const seen = a => open(a) && s.g.some(b => near(a, b)); return { t, old: set.old.map(seen), fresh: [...set.fresh.map(seen), !set.same && s.g.some(b => open(b) && !set.old.some(a => near(a, b)))] }; // or any other new letter: a line may come and be followed by the next one while the script waits
   });
 }
 module.exports = { plan, blinks, gap, emptied, merge };
