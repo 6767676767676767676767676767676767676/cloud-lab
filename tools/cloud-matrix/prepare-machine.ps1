@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Turns a fresh hosted Windows machine into a player's PC with MeguLit installed: runtimes old games need, Japanese fonts,
 # 1920x1080, MeguLit's runtime packs, no network for MeguLit.  prepare-machine.ps1 -App <MeguLit folder> [-OwnText] [-Fonts]
-param([Parameter(Mandatory)][string]$App, [switch]$OwnText, [switch]$Fonts)
+param([Parameter(Mandatory)][string]$App, [switch]$OwnText, [switch]$Fonts, [switch]$PublishedDump)
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 $App = (Resolve-Path $App).Path
 $tmp = New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'prep')
@@ -46,8 +46,8 @@ Step "sound devices: $(@(Get-CimInstance Win32_SoundDevice).Count)"
 
 Step 'MeguLit runtime packs'
 $packs = (Get-Content (Join-Path $App 'setup\runtime.json') -Raw -Encoding UTF8 | ConvertFrom-Json).packs
-if (-not (Test-Path "$App\runtime\runtime-dump\pack.json")) { throw 'runtime-dump was not built with this app' } # from its own sources, not the published pack
-foreach ($id in 'base', 'reading', 'archives') {
+if ($PublishedDump) { Remove-Item "$App\runtime\runtime-dump" -Recurse -Force } elseif (-not (Test-Path "$App\runtime\runtime-dump\pack.json")) { throw 'runtime-dump was not built with this app' } # from its own sources, not the published pack
+foreach ($id in @('base', 'reading', 'archives') + $(if ($PublishedDump) { 'runtime-dump' })) {
   $k = $packs.$id; $zip = Get-Checked $k.urls[0] $k.sha256 "$id.zip"
   $to = if ($k.dest) { Join-Path $App $k.dest } else { $App }
   New-Item -ItemType Directory -Force $to | Out-Null

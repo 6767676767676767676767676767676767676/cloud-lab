@@ -9,6 +9,7 @@ on:
       parallel: { description: "Machines at the same time (this organization has 60)", required: true, default: "60" }
       own_text: { description: "Also turn on MeguLit's own text output (off for players)", type: boolean, default: false }
       fonts: { description: "Also add MS Mincho, Meiryo and the other Japanese fonts (nine minutes a machine)", type: boolean, default: false }
+      published_dump: { description: "Use the published runtime-dump pack, as players have it, not the one compiled from this commit", type: boolean, default: false }
       turns: { description: "Only measure turned pages: on (MeguLit's picture) or off (the game's own, Alt+H off) or opens-10 or opens-10-bare (opened ten times, with or without MeguLit: how often it hangs) or survey (only the pages of its menus) or fetch (only download the samples that are kept) or looks (every picture around the moments MeguLit looks at the game's own letters) or black (does the game's picture go black for a moment, with MeguLit and without it) or black-states (the same, one part of MeguLit less at a time) or black-fixed (by fixed steps, for a MeguLit that cannot read) or black-join (the game first, then MeguLit) or alone (both: with MeguLit, then the game started without it)", required: false, default: "" }
       tag: { description: "Filled in by the local tool to find its own run", required: false, default: "" }
 permissions:
@@ -51,7 +52,7 @@ jobs:
       - name: Prepare the machine
         timeout-minutes: 20
         shell: powershell
-        run: ./harness/tools/cloud-matrix/prepare-machine.ps1 -App app/MeguLit -OwnText:('${{ inputs.own_text }}' -eq 'true') -Fonts:('${{ inputs.fonts }}' -eq 'true')
+        run: ./harness/tools/cloud-matrix/prepare-machine.ps1 -App app/MeguLit -OwnText:('${{ inputs.own_text }}' -eq 'true') -Fonts:('${{ inputs.fonts }}' -eq 'true') -PublishedDump:('${{ inputs.published_dump }}' -eq 'true')
       - id: kept
         shell: bash
         env: { CLOUD_MATRIX_KEY: "${{ secrets.CLOUD_MATRIX_KEY }}", CLOUD_MATRIX_SAMPLES: "${{ secrets.CLOUD_MATRIX_SAMPLES }}" }

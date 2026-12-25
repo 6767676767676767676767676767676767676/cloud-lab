@@ -514,7 +514,7 @@ async function still(who, i = 0, ms = 6000, hwnd = 0) { // nobody touches the ga
   if (!i) T.draws = drawsWith(g.pid); (R.black ||= []).push(T); log('black', T); save(); return T;
 }
 async function blackFrames(p, exe) {
-  const look = async who => { for (let i = 0; i < 4; i++) { await sleep(3000); const g = await game(); await still(who, i); if (who === 'megulit') { await advance(p); p = await nextLine(p.text, 3500); } else await at(g, .5, .35); } };
+  const look = async who => { for (let i = 0; i < 4; i++) { await sleep(3000); const g = await game(); if (!i) await profile(who); await still(who, i); if (who === 'megulit') { await advance(p); p = await nextLine(p.text, 3500); } else await at(g, .5, .35); } };
   await look('megulit'); say('without MeguLit'); begun = 'alone'; clock = Date.now(); arm(LIMIT);
   cp.spawnSync('taskkill', ['/F', '/T', '/IM', 'MeguLit.exe'], { windowsHide: true }); if (!await stopGame()) throw new Stop('restart-unread', 'the game would not close');
   const [run, args] = S.locale !== false && x86(exe) ? localeHelper() : [exe, null]; stages.push([begun, Date.now()]); cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('alone', e.message)).unref();
@@ -694,6 +694,7 @@ function finish() {
   const down = clicks().filter(c => c.isolated).map(c => [Date.parse(c.at), c.x, c.y]); R.kept = free.filter(f => down.some(d => Math.abs(d[0] - f[0]) < 1500 && Math.abs(d[1] - f[1]) < 3 && Math.abs(d[2] - f[2]) < 3)).map(f => f.slice(1));
   R.verdict = !R.reasons.length ? 'pass' : R.reasons.every(r => r.code === 'log-open') ? 'unjudged' : R.lines.some(l => l.text) ? 'partial' : R.early ? 'not-run' : 'fail'; R.seconds = Math.round((Date.now() - started) / 1000); save();
   for (const [from, to] of [['logs', 'logs'], ['data/config', 'config'], ['data/text-paths', 'text-paths']]) try { copy(path.join(APP, from), path.join(OUT, to), 3e7); } catch (e) { log('copy', from, e.message); }
+  try { for (const { f } of walk(path.join(APP, 'cache', 'runtime-dump'))) if (/\.log$/i.test(f)) copy(f, path.join(OUT, 'runtime-dump', path.basename(path.dirname(f)), path.basename(f)), 5e6); } catch (e) { log('copy', 'runtime-dump', e.message); } // its notes, never what it took from the game
   console.log(id, 'verdict', R.verdict, R.reasons.map(r => r.code).join(' ')); logFile.end(() => process.exit(0));
 }
 (async () => {

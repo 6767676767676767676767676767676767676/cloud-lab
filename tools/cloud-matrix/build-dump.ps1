@@ -16,6 +16,6 @@ if ($Out) {
 }
 $to = (New-Item -ItemType Directory -Force "$App\runtime\runtime-dump").FullName
 foreach ($bit in '32', '64') { Move-Item "$App\native\MeguLitDump$bit.dll" $to -Force }
-$m = [regex]::Match([IO.File]::ReadAllText("$Source\native\HookBridge.cs"), 'MinDumpContract\s*=\s*(\d+)'); if (-not $m.Success) { throw 'MinDumpContract is not in HookBridge.cs' }
+$m = [regex]::Match([IO.File]::ReadAllText("$Source\native\runtimedump\pack-manifest.cjs"), 'contract:(\d+)'); if (-not $m.Success) { throw 'no contract in pack-manifest.cjs' }
 [IO.File]::WriteAllText("$to\pack.json", (@{ pack = 'runtime-dump'; version = 'source'; contract = [int]$m.Groups[1].Value; commit = "$(git -C $Source rev-parse --short HEAD)" } | ConvertTo-Json -Compress))
 Get-ChildItem $to | ForEach-Object { "$($_.Name) $($_.Length)" }
