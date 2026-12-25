@@ -40,7 +40,7 @@ function alive() { try { return cp.execFileSync('powershell', ['-NoProfile', '-C
 async function front(g) { if (!g.fg) await desk('front', g.hwnd); }
 async function at(g, fx, fy, button) { await front(g); await desk('click', Math.round(g.client[0] + g.client[2] * fx), Math.round(g.client[1] + g.client[3] * fy), button || 'left', S.press || 70); } // press: a game that looks at the mouse only a few times a second here
 const turnOf = require('./guest/turn.cjs'), turnLog = require('./guest/turnlog.cjs'), { starts } = require('./guest/firsts.cjs');
-const VK = { enter: 0x0D, esc: 0x1B, space: 0x20, ctrl: 0x11, down: 0x28, up: 0x26, left: 0x25, right: 0x27, z: 0x5A, x: 0x58, h: 0x48 };
+const VK = { enter: 0x0D, esc: 0x1B, space: 0x20, ctrl: 0x11, down: 0x28, up: 0x26, left: 0x25, right: 0x27, z: 0x5A, x: 0x58, h: 0x48, f1: 0x70, f2: 0x71, f3: 0x72, f4: 0x73, f5: 0x74, f6: 0x75, f7: 0x76, f8: 0x77, f9: 0x78, f12: 0x7B, home: 0x24 };
 
 const MENU = /Ren'Py|Unity/.test(S.engine); // a right click opens the save menu there: never sent, the log is left by turning the wheel back
 

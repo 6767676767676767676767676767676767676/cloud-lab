@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Cloud game matrix
-run-name: "Cloud matrix: ${{ inputs.ref }} (${{ inputs.samples }}) ${{ inputs.tag }}"
+run-name: "实测 ${{ inputs.ref }} (${{ inputs.samples }}) ${{ inputs.tag }}"
 on:
   workflow_dispatch:
     inputs:
@@ -16,7 +16,7 @@ permissions:
 # Results and the sample list are private: logs carry sample numbers only, results leave encrypted.
 jobs:
   build: # the plan is made here too: every extra job waits in the same queue as the game machines
-    name: Build MeguLit
+    name: 编译 MeguLit
     runs-on: windows-2022
     timeout-minutes: 75
     outputs: { sha: "${{ steps.ref.outputs.sha }}", samples: "${{ steps.samples.outputs.list }}" }
@@ -75,7 +75,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: app, path: out, retention-days: 3, if-no-files-found: error }
   play:
-    name: "${{ matrix.sample }}"
+    name: "${{ matrix.sample }} 实测"
     needs: build
     runs-on: windows-2025
     timeout-minutes: 110
