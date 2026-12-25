@@ -368,6 +368,7 @@ async function logAtChoice(p) {
   await sleep(3000); await shot('choice-log', { box: g.client }); const near = Math.max(.002, C.opened * .15), back = async () => { await rest(); await sleep(1300); await desk('grab', 'c1'); C.left = await same('c0', 'c1'); return C.left <= near; }; let ok = false;
   for (let k = 0; k < 6 && !ok; k++) { await desk('grab', 'c2'); await desk('wheel', -1); ok = await back(); if (!ok && await same('c2', 'c1') < .001) break; }
   if (!ok) { await at(g, .5, .9, 'right'); for (let k = 0; k < 3 && !ok; k++) ok = await back(); }
+  const t0 = Date.now(); C.since = []; for (let t = 0; t < 12000; t = Date.now() - t0) { await desk('grab', 'c1'); C.since.push([t, await same('c0', 'c1')]); if (C.since.length % 6 === 2) await shot('choice-back', { box: g.client, frame: 'c1' }); await sleep(400); } // how far from the picture before the log, moment by moment: MeguLit's letters come back on their own
   await shot('choice-after-log', { box: g.client }); C.after = look(await probe()); log('choice log', C);
 }
 async function choice(p) {
