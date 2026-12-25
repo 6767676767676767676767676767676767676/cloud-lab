@@ -458,17 +458,17 @@ async function sideBySide(p, exe) {
   let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } if (!g) throw new Stop('no-window', 'without MeguLit'); await shot('window-alone', { max: 1280 }); log('alone window', g.client);
   /* The same press is not the same line: a press that is lost, or one more, and all after it are one off. So the letters on the screen say which line the game is at */
   const turns = T.filter(e => e.turn && e.set), key = b => b.slice(1, 3).map(v => Math.round(v / 6)).join(), put = (e, g) => [e.o[0] + g.client[0] - e.client[0], e.o[1] + g.client[1] - e.client[1]];
-  const lineAt = async (g, k) => { // of the lines near k, the one whose letters are there and nothing beside them; -1: none
-    const near = turns.map((e, j) => [e, j]).filter(([, j]) => Math.abs(j - k) <= 5), all = new Map(); for (const [e] of near) for (const b of e.was) if (!/[\s、。・…「」―ー]/.test(b[0])) all.set(key(b), [b, e]);
+  const lineAt = async (g, k) => { // of all the lines, the one whose letters are there and nothing beside them; -1: none
+    const near = turns.map((e, j) => [e, j]); const all = new Map(); for (const [e] of near) for (const b of e.was) if (!/[\s、。・…「」―ー]/.test(b[0])) all.set(key(b), [b, e]);
     await desk('grab', 'line'); const lit = new Map(); for (const [q, [b, e]] of all) { const o = put(e, g); lit.set(q, (await desk('ink', 'line', Math.round(b[1] + o[0]), Math.round(b[2] + o[1]), b[3], b[4]))[0] >= .04); }
-    const on = [...lit.values()].filter(Boolean).length; let best = [-1, .7]; for (const [e, j] of near) { const q = [...new Set(e.was.map(key))].filter(q => lit.has(q)), hit = q.filter(q => lit.get(q)).length, score = q.length ? hit / q.length - (on - hit) / Math.max(on, 1) : 0; if (score > best[1] || score === best[1] && Math.abs(j - k) < Math.abs(best[0] - k)) best = [j, score]; } return best[0]; };
+    const on = [...lit.values()].filter(Boolean).length; let best = [-1, 0]; for (const [e, j] of near) { const q = [...new Set(e.was.map(key))].filter(q => lit.has(q)), hit = q.filter(q => lit.get(q)).length, score = q.length ? hit / q.length - (on - hit) / Math.max(on, 1) : 0; if (score > best[1] || score === best[1] && Math.abs(j - k) < Math.abs(best[0] - k)) best = [j, score]; } log('line on the screen', k, best[0], Math.round(best[1] * 100) / 100, on, lit.size); return best[1] >= .7 ? best[0] : -1; };
   let last = Date.now(), m = null, skip = null;
   for (const [i, e] of T.entries()) {
     if (skip) { if (e !== skip) continue; skip = null; last = Date.now(); m = null; }
     await sleep(Math.max(0, (i ? e.t - T[i - 1].t : e.t - T.from) - (Date.now() - last))); last = Date.now(); if (e.a?.[2] === 'alt') continue; g = await game(); if (!g) { await dialogs(); if (!alive()) throw new Stop('game-exited', 'without MeguLit'); continue; }
     if (e.turn) { m = null; if (!e.set) continue;
       const k = turns.indexOf(e); let j = await lineAt(g, k); for (let n = 0; n < 4 && j >= 0 && j < k; n++) { if (S.advance && S.advance !== 'click') { await front(g); await desk('key', VK[S.advance]); } else await at(g, ...(S.at || [.5, .35])); await sleep(WATCH); j = await lineAt(g, k); }
-      if (j !== k) { log('without: another line', k, j); e.pair.game = null; if (j > k) { skip = turns[j]; continue; } continue; } // no line of the game's own to set beside it: unknown, not 0
+      if (j !== k) { log('without: another line', k, j); await shot('alone-other', { box: g.client, max: 800, frame: 'line' }); e.pair.game = null; if (j > k) { skip = turns[j]; continue; } continue; } // no line of the game's own to set beside it: unknown, not 0
       if (await watch(g, e.was, [e.o[0] + g.client[0] - e.client[0], e.o[1] + g.client[1] - e.client[1]], 0).catch(() => false)) m = e; continue; }
     const a = [...e.a]; if (/click|move/.test(a[0]) && e.client) { a[1] = Math.round(g.client[0] + (a[1] - e.client[0]) * g.client[2] / e.client[2]); a[2] = Math.round(g.client[1] + (a[2] - e.client[1]) * g.client[3] / e.client[3]); }
     await front(g); const press = Date.now() + (a[0] === 'click' ? 120 : 0); await desk(...a); if (!m || a[0] === 'move') continue;
