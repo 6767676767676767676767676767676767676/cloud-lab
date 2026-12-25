@@ -26,7 +26,8 @@ class Stop extends Error { constructor(code, detail) { super(code); this.code = 
 /* ---- the desktop ---- */
 let deskProc, answers = [];
 function deskStart() { deskProc = cp.spawn(path.join(__dirname, 'guest', 'desk.exe'), { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }); readline.createInterface({ input: deskProc.stdout }).on('line', l => answers.shift()?.(JSON.parse(l))); }
-const desk = (...a) => new Promise((r, j) => { const t = setTimeout(() => j(Error('desk ' + a[0] + ': no answer')), 60000); answers.push(v => { clearTimeout(t); v.error ? j(Error('desk ' + a[0] + ': ' + v.error)) : r(v.ok); }); deskProc.stdin.write(a.join('\t') + '\n'); });
+const desk = (...a) => new Promise((r, j) => { const t = setTimeout(() => j(Error('desk ' + a[0] + ': no answer')), 60000); answers.push(v => { clearTimeout(t); v.error ? j(Error('desk ' + a[0] + ': ' + v.error)) : r(v.ok); }); deskProc.stdin.write(a.join('\t') + '\n'); if (tape && /^(click|key|hold|move|wheel)$/.test(a[0])) tape.push({ t: Date.now(), a, client }); });
+let tape = null, client = null; // everything pressed in the game, to be pressed again in the same game without MeguLit
 let n = 0;
 async function shot(name, { box = null, max = 0, frame = 'now' } = {}) {
   if (frame === 'now') await desk('grab', 'now');
@@ -35,7 +36,7 @@ async function shot(name, { box = null, max = 0, frame = 'now' } = {}) {
 }
 const roots = [GAMES, path.join(path.parse(GAMES).root, 'MeguLit-Shadow')], // the second: where MeguLit starts a web game from
    inside = p => p && roots.some(r => p.toLowerCase().startsWith(r.toLowerCase() + path.sep)); // a setup program adds the folder it installed to
-async function game() { return (await desk('wins')).filter(w => inside(w.path) && !w.min && w.client[2] >= 300 && w.client[3] >= 200 && w.cls !== '#32770').sort((a, b) => b.client[2] * b.client[3] - a.client[2] * a.client[3])[0] || null; }
+async function game() { const g = (await desk('wins')).filter(w => inside(w.path) && !w.min && w.client[2] >= 300 && w.client[3] >= 200 && w.cls !== '#32770').sort((a, b) => b.client[2] * b.client[3] - a.client[2] * a.client[3])[0] || null; if (g) client = g.client; return g; }
 function alive() { try { return cp.execFileSync('powershell', ['-NoProfile', '-Command', "Get-Process | Where-Object Path | ForEach-Object Path"], { encoding: 'utf8' }).split(/\r?\n/).some(inside); } catch { return true; } }
 async function front(g) { if (!g.fg) await desk('front', g.hwnd); }
 async function at(g, fx, fy, button) { await front(g); await desk('click', Math.round(g.client[0] + g.client[2] * fx), Math.round(g.client[1] + g.client[3] * fy), button || 'left', S.press || 70); } // press: a game that looks at the mouse only a few times a second here
@@ -191,15 +192,17 @@ function runtimes() {
     const p = cp.spawnSync(x, b.args || ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-'], { cwd: path.dirname(x), timeout: 300000, windowsVerbatimArguments: true }); log('runtime', p.status, String(p.error || ''));
   });
 }
-/* An old setup program that only works on a Japanese Windows: MeguLit's own copy of Locale Emulator starts it, from a path without Japanese in it */
-function japaneseStart(file) {
+/* MeguLit's own copy of Locale Emulator, with a Japanese profile: [program, its first arguments] */
+function japanese() {
   const dir = path.join(APP, '..', 'dl', 'le'); if (!extract(path.join(APP, 'cache', 'Locale.Emulator.2.5.0.1.zip'), dir)) throw new Stop('unpack', 'locale helper');
   const at = walk(dir).find(x => /^LEInstaller\.exe$/i.test(path.basename(x.f))).f; // two of its libraries are inside its installer
   cp.execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(APP, 'core', 'extract-locale.ps1'), '-Installer', at, '-OutputDirectory', path.dirname(at)], { windowsHide: true });
   const le = walk(dir).find(x => /^LEProc\.exe$/i.test(path.basename(x.f))).f, id = '6f2b0a52-7d11-4b7e-9d0a-1c5f0c7a9e21';
   fs.writeFileSync(path.join(path.dirname(le), 'LEConfig.xml'), `<?xml version="1.0" encoding="utf-8"?><LEConfig><Profiles><Profile Name="Japanese" Guid="${id}" MainMenu="false"><Parameter></Parameter><Location>ja-JP</Location><Timezone>Tokyo Standard Time</Timezone><RunAsAdmin>false</RunAsAdmin><RedirectRegistry>true</RedirectRegistry><IsAdvancedRedirection>false</IsAdvancedRedirection><RunWithSuspend>false</RunWithSuspend></Profile></Profiles></LEConfig>`);
-  const plain = path.join(GAMES, 'setup'); fs.renameSync(path.dirname(file), plain); return [le, ['-runas', id, path.join(plain, path.basename(file))], plain];
+  return [le, ['-runas', id]];
 }
+/* An old setup program that only works on a Japanese Windows, started from a path without Japanese in it */
+function japaneseStart(file) { const [le, args] = japanese(), plain = path.join(GAMES, 'setup'); fs.renameSync(path.dirname(file), plain); return [le, [...args, path.join(plain, path.basename(file))], plain]; }
 /* A setup program with its own pictures and no silent switch: its windows are answered like a player does, Enter first, then its buttons */
 async function wizard(file) {
   const old = new Set((await desk('wins')).map(w => w.hwnd)), s = S.wizard === true ? { f: file } : find(walk(GAMES), S.wizard); if (!s) throw new Stop('unpack', 'no ' + S.wizard);
@@ -280,11 +283,13 @@ async function firstLine(p) {
   const l = { text: p.text.slice(0, 40), on, bare, good: on >= .03 && bare <= on * .4 }; list.push(l); l.shot = await shot(`${begun}-${list.length}-on`, { box: g.client, max: 1280, frame: 'on' }); l.under = await shot(`${begun}-${list.length}-under`, { box: g.client, max: 1280, frame: 'bare' }); log('first lines', begun, l); save();
 }
 /* What was learned has to be there at once the next time: back to the title and into the story again (only where the sample says how), then the game and MeguLit both started anew with the same data */
-async function again(exe, begin) {
-  R.lastWindow = R.window; begun = 'restart'; say('start again'); clock = Date.now(); arm(LIMIT);
+async function stopGame() {
   for (const w of (await desk('wins')).filter(w => inside(w.path))) cp.spawnSync('taskkill', ['/F', '/T', '/PID', String(w.pid)], { windowsHide: true }); // some games keep their path from Get-Process
   cp.spawnSync('powershell', ['-NoProfile', '-Command', "$at = $env:GAMES_AT.Split('|'); Get-Process | Where-Object { $p = $_.Path; $p -and ($at | Where-Object { $p.StartsWith($_ + '\\', 'OrdinalIgnoreCase') }) } | Stop-Process -Force"], { env: { ...process.env, GAMES_AT: roots.join('|') } });
-  await sleep(4000); if ((await desk('wins')).some(w => inside(w.path))) return why('restart-unread', 'the game would not close');
+  await sleep(4000); return !(await desk('wins')).some(w => inside(w.path));
+}
+async function again(exe, begin) {
+  R.lastWindow = R.window; begun = 'restart'; say('start again'); clock = Date.now(); arm(LIMIT); if (!await stopGame()) return why('restart-unread', 'the game would not close');
   if (!startTask(['up', APP])) return why('restart-unread', 'MeguLit did not start'); await sleep(6000);
   try { await begin(); } catch (e) { why('restart-unread', `${e.code || ''} ${e.detail || e.message}`); await shot('restart-stopped').catch(() => 0); }
 }
@@ -418,6 +423,36 @@ async function compareTurns(p, off) {
     if (gap !== null && R.pairs.filter(x => x.shot).length < 14) { const k = times.findIndex(t => t >= gone + gap / 2); await desk('pick', Math.max(0, k), 'turn-now'); T.shot = await shot('pair', { frame: 'turn-now' }); }
     R.pairs.push(T); log('pair', T); save(); }
 }
+/* The same lines twice on one machine: turned with MeguLit, then the game started without it, and every press made again at the same moments after its window came.
+   Each turn is judged by the same places on the screen: what both show is the game's own */
+async function look(m, times, at_, who) {
+  const f = await pictures(m.set, [m.o[0] + at_[0] - m.client[0], m.o[1] + at_[1] - m.client[1]], times), gap = m.set.same ? null : turnOf.gap(f), blinks = m.set.same ? turnOf.blinks(f).map(x => x.ms) : [], bad = gap > EMPTY || blinks.length > 0; if (bad) m.strip = true;
+  const from = !m.set.same && turnOf.emptied(f) || times[0] + 300, V = { gap, blinks, gone: Math.round(from - times[0]), step: Math.round((times[times.length - 1] - times[0]) / (times.length - 1) * 10) / 10, strip: [] };
+  for (const d of m.strip ? [-70, 0, 35, 70, 105, 140, 210, 350, 700, 1200] : []) { const k = times.findIndex(t => t - from >= d); if (k < 0) break; await desk('pick', k, 'turn-now'); V.strip.push([Math.round(times[k] - from), await shot('both-' + who, { frame: 'turn-now' })]); }
+  await desk('pick', times.length - 1, 'turn-now'); V.end = await shot('end-' + who, { frame: 'turn-now', max: 640 }); return V;
+}
+async function sideBySide(p, exe) {
+  await cdp('/reader/', STEADY, 5000).catch(e => log('steady', e.message)); R.both = []; let prev = p.text, still = 0;
+  for (let i = 0; i < 30 && R.both.length < 24 && still < 4 && left() > 4 * 60000; i++) {
+    if (isChoice(p)) { await choice(p); p = await nextLine(prev, 3500); prev = p.text; continue; }
+    const g = await game(); if (!g) throw new Stop('game-exited', 'while turning pages'); const o = await origin(), was = (await PAGE.take()).pop()?.g || p.rects.map(r => ['', ...r]), m = { t: Date.now(), turn: true, was, o, client: g.client }; tape.push(m);
+    const on = await watch(g, was, o, 0).catch(() => false); if (on) await sleep(150); await advance(p); const times = on ? (await desk('watched')).times : []; if (!on) await sleep(WATCH);
+    p = await nextLine(prev, 3500); if (!p.text || p.text === prev) { still++; continue; } still = 0; prev = p.text; const now = (await PAGE.take()).pop()?.g || []; if (times.length < 2 || !now.length) continue;
+    m.set = turnOf.plan(was, now); m.pair = { line: p.text.slice(0, 24), same: m.set.same, megulit: await look(m, times, g.client, 'megulit') }; R.both.push(m.pair); log('with', m.pair); save();
+  }
+  const T = tape; tape = null; say('without MeguLit'); begun = 'alone'; clock = Date.now(); arm(LIMIT);
+  cp.spawnSync('taskkill', ['/F', '/T', '/IM', 'MeguLit.exe'], { windowsHide: true }); if (!await stopGame()) throw new Stop('restart-unread', 'the game would not close');
+  const [run, args] = S.locale !== false && x86(exe) ? japanese() : [exe, null]; stages.push([begun, Date.now()]); cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('alone', e.message)).unref();
+  let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } if (!g) throw new Stop('no-window', 'without MeguLit'); await shot('window-alone', { max: 1280 }); log('alone window', g.client);
+  let last = Date.now(), m = null;
+  for (const [i, e] of T.entries()) {
+    await sleep(Math.max(0, (i ? e.t - T[i - 1].t : e.t - T.from) - (Date.now() - last))); last = Date.now(); if (e.a?.[2] === 'alt') continue; g = await game(); if (!g) { await dialogs(); if (!alive()) throw new Stop('game-exited', 'without MeguLit'); continue; }
+    if (e.turn) { m = null; if (!e.set) continue; if (await watch(g, e.was, [e.o[0] + g.client[0] - e.client[0], e.o[1] + g.client[1] - e.client[1]], 0).catch(() => false)) m = e; continue; }
+    const a = [...e.a]; if (/click|move/.test(a[0]) && e.client) { a[1] = Math.round(g.client[0] + (a[1] - e.client[0]) * g.client[2] / e.client[2]); a[2] = Math.round(g.client[1] + (a[2] - e.client[1]) * g.client[3] / e.client[3]); }
+    await front(g); await desk(...a); if (!m || a[0] === 'move') continue;
+    const { times } = await desk('watched'); if (times.length > 1) { m.pair.game = await look(m, times, g.client, 'game'); log('without', m.pair); save(); } m = null;
+  }
+}
 async function steady(p) {
   await cdp('/reader/', STEADY, 5000).catch(e => log('steady', e.message)); let prev = p.text, turned = 0;
   for (let i = 0; i < 14 && turned < 10 && left() > 4 * 60000; i++) { if (isChoice(p)) break; let went = false; const q = await turn(p, async () => (went = await advance(p)) ? nextLine(prev, 3500) : p); if (!went) break; p = q; read.add(p.text); if (p.text && p.text !== prev) { turned++; prev = p.text; missed = 0; } else missed++; }
@@ -540,7 +575,9 @@ function judge() {
 }
 const EARLY = new Set(['dialog', 'hung', 'download', 'unpack', 'no-program', 'no-window', 'game-exited']);
 
+const stages = []; // every start of the game: [which, when]
 function finish() {
+  try { const H = fs.readFileSync(path.join(OUT, 'hang', 'hang.txt'), 'utf8').split(/\r?\n/).filter(Boolean).map(l => [Date.parse(l.split(' ')[0]), l.split(' ').slice(3).join(' ')]); for (const [t, d] of H) { const s = stages.filter(s => s[1] < t).pop(); if (s) (s[2] ||= []).push(d); } } catch { } R.hangs = Object.fromEntries(stages.map(s => [s[0], s[2] || []])); for (const s of stages) if (s[2]) why('hang', s[0]); // each start, and the dumps of one that stopped answering for 20 seconds
   if (R.firsts) { R.starts = starts(R.firsts); if (R.firsts.restart?.length && R.starts.restart !== 1) why('not-learned', `after a restart from line ${R.starts.restart || 'none'}`); if (R.firsts.reopen?.length && R.starts.reopen !== 1) why('not-learned', `begun again from line ${R.starts.reopen || 'none'}`); if (R.firsts.load?.length && R.starts.load !== 1) why('not-learned', `after loading from line ${R.starts.load || 'none'}`); if (R.firsts.rejoin?.length && R.starts.rejoin !== 1) why('not-learned', `joined again from line ${R.starts.rejoin || 'none'}`); }
   if (R.lines.length) judge();
   const down = clicks().filter(c => c.isolated).map(c => [Date.parse(c.at), c.x, c.y]); R.kept = free.filter(f => down.some(d => Math.abs(d[0] - f[0]) < 1500 && Math.abs(d[1] - f[1]) < 3 && Math.abs(d[2] - f[2]) < 3)).map(f => f.slice(1));
@@ -562,12 +599,12 @@ function finish() {
     if (S.locale !== false && x86(exe)) await call('game_locale_mode', { id: saved.id, japanese: true });
     const watch = cp.spawn(path.join(__dirname, 'guest', 'hang.exe'), [path.join(OUT, 'hang'), ...roots], { stdio: 'ignore', windowsHide: true }); watch.on('error', e => log('hang', e.message)); watch.unref(); // a game that stops answering leaves a dump
     const begin = async () => {
-      say('launch'); await call('launch_prepare', { id: saved.id, mode: 'learn' }); 
+      stages.push([begun, Date.now()]); say('launch'); await call('launch_prepare', { id: saved.id, mode: 'learn' }); 
       R.launch = await call('launch', { id: saved.id, mode: 'learn' }).catch(async e => { // a slow start: MeguLit gave up, the game goes on. A player would press the button again once it is there
         if (!/GAME_WINDOW_NOT_READY/.test(e.detail)) throw e; let g; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } R.slowStart = !!g; log('slow start', !!g); if (!g) throw e;
         await sleep(5000); return call('launch', { id: saved.id, mode: 'learn' }); });
       let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } await shot('window', { max: 1280 });
-      if (!g) throw new Stop(alive() ? 'no-window' : 'game-exited', JSON.stringify((await desk('wins')).filter(w => w.client[2] > 60).map(w => [w.title, w.cls, w.client]))); R.window = g.client; save();
+      if (!g) throw new Stop(alive() ? 'no-window' : 'game-exited', JSON.stringify((await desk('wins')).filter(w => w.client[2] > 60).map(w => [w.title, w.cls, w.client]))); R.window = g.client; save(); if (process.env.CLOUD_TURNS === 'alone') { tape = []; tape.from = Date.now(); }
       say('to the dialogue'); await sleep(3000); const p = await reachText(); R.steps.text = Math.round((Date.now() - started) / 1000); save(); return p;
     };
     // some games end by themselves the first time they start on a new machine, with or without MeguLit: judged by the second start, both are in the result
@@ -575,6 +612,7 @@ function finish() {
       if (!(e instanceof Stop) || !['no-window', 'game-exited', 'megulit-launch'].includes(e.code) || alive() || left() < 8 * 60000) throw e;
       R.firstStart = { code: e.code, detail: String(e.detail || '').slice(0, 300), crash: crashes() }; log('first start', R.firstStart); await shot('first-start', { max: 1280 }); await sleep(8000); return begin();
     });
+    if (process.env.CLOUD_TURNS === 'alone') { say('both'); await sideBySide(p, exe); return finish(); }
     if (S.loadFirst && S.load) try { say('load'); const b = begun; await loadAgain(p); begun = b; p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } // options or a fight come soon: saved on the first lines
     say('lines'); let prev = '', back = 0; const met = new Map();
     const round = () => { if (p.text === prev) return false; const n = (met.get(p.text) || 0) + 1; met.set(p.text, n); return p.text && n > 2 && met.size < 5; }; // the same few sentences again and again: a settings screen's sample text, not the story

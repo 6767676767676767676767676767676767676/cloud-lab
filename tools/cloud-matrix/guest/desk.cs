@@ -63,6 +63,7 @@ static class Desk {
   static void Front(IntPtr w) {
     uint d; uint t = GetWindowThreadProcessId(GetForegroundWindow(), out d), me = GetCurrentThreadId(); bool at = t != 0 && t != me && AttachThreadInput(me, t, true);
     try { if (IsIconic(w)) ShowWindow(w, 9); BringWindowToTop(w); SetForegroundWindow(w); } finally { if (at) AttachThreadInput(me, t, false); }
+    if (GetForegroundWindow() == w) return; Key(0x12, false); Key(0x12, true); SetForegroundWindow(w); // Windows lets only the program with the last input change it: Alt was ours
   }
   [DllImport("user32.dll")] static extern bool GetClipCursor(out RECT r);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
