@@ -650,6 +650,7 @@ function finish() {
         if (!/GAME_WINDOW_NOT_READY/.test(e.detail)) throw e; let g; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } R.slowStart = !!g; log('slow start', !!g); if (!g) throw e;
         await sleep(5000); return call('launch', { id: saved.id, mode: 'learn' }); });
       let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } await shot('window', { max: 1280 });
+      if (g) { await sleep(3000); const over = await covering(await game() || g); if (over) { (R.covered ||= []).push({ when: begun + ' window', by: over, shot: await shot('covered', { max: 1280 }) }); log('game window behind', over); } } // before anything was pressed: where the player finds the game
       if (!g) throw new Stop(alive() ? 'no-window' : 'game-exited', JSON.stringify((await desk('wins')).filter(w => w.client[2] > 60).map(w => [w.title, w.cls, w.client]))); R.window = g.client; save(); if (process.env.CLOUD_TURNS === 'alone') { tape = []; tape.from = Date.now(); }
       say('to the dialogue'); await sleep(3000); const p = await reachText(); R.steps.text = Math.round((Date.now() - started) / 1000); save(); return p;
     };
