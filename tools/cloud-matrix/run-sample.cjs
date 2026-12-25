@@ -503,11 +503,11 @@ async function sideBySide(p, exe) {
 /* CLOUD_TURNS=black: does the game's picture go black for a moment while nobody touches it? Its right quarter, where no text is, 60 times a second:
    first with MeguLit, then the game started without it */
 const drawsWith = pid => [...new Set(['System32', 'SysWOW64'].flatMap(d => (cp.spawnSync('C:/Windows/' + d + '/tasklist.exe', ['/m', '/fi', 'PID eq ' + pid], { encoding: 'utf8', windowsHide: true, timeout: 20000 }).stdout || '').toLowerCase().match(/\b(d3d\d+|ddraw|opengl32|vulkan-1|dxgi)\.dll/g) || []))].sort();
-async function still(who, i = 0, ms = 6000) { // nobody touches the game: pictures much darker than the others, a few in a row at the most, are blinks. A longer run is the game's own fade
+async function still(who, i = 0, ms = 6000, hwnd = 0) { // nobody touches the game: pictures much darker than the others, a few in a row at the most, are blinks. A longer run is the game's own fade
   const g = await game(); if (!g) throw new Stop('game-exited', who); const [x, y, w, h] = g.client, T = { who, i, shot: await shot('black-' + who, { box: g.client, max: 800 }) };
-  if (await desk('watch', Math.round(x + w * .75), Math.round(y + h * .03), Math.round(w * .23), Math.round(h * .6), ms, 0)) {
-    const { times } = await desk('watched'), v = await desk('levels'), usual = median(v), dark = v.map((n, k) => n < usual * .3 ? k : -1).filter(k => k >= 0), runs = []; for (const k of dark) { const l = runs[runs.length - 1]; if (l && l[l.length - 1] === k - 1) l.push(k); else runs.push([k]); }
-    const blinks = runs.filter(l => l.length <= 4 && l[0] > 0 && l[l.length - 1] < v.length - 1); Object.assign(T, { frames: v.length, usual, low: Math.min(...v), at: blinks.map(l => Math.round(times[l[0]] - times[0])), long: runs.map(l => l.length).filter(n => n > 4), tooDark: usual < 8 || undefined });
+  if (await desk('watch', Math.round(x + w * .75), Math.round(y + h * .03), Math.round(w * .23), Math.round(h * .6), ms, hwnd)) {
+    const { times, windows } = await desk('watched'), v = await desk('levels'), usual = median(v), dark = v.map((n, k) => n < usual * .3 ? k : -1).filter(k => k >= 0), runs = []; for (const k of dark) { const l = runs[runs.length - 1]; if (l && l[l.length - 1] === k - 1) l.push(k); else runs.push([k]); }
+    const blinks = runs.filter(l => l.length <= 4 && l[0] > 0 && l[l.length - 1] < v.length - 1); Object.assign(T, { frames: v.length, usual, low: Math.min(...v), at: blinks.map(l => Math.round(times[l[0]] - times[0])), long: runs.map(l => l.length).filter(n => n > 4), tooDark: usual < 8 || undefined, layer: hwnd ? windows.slice(0, 40).map(w => [Math.round(w[0] - times[0]), w[1], w[2]]) : undefined });
     if (blinks.length) { await desk('pick', blinks[0][0], 'dark'); T.dark = await shot('dark-' + who, { frame: 'dark' }); } }
   if (!i) T.draws = drawsWith(g.pid); (R.black ||= []).push(T); log('black', T); save(); return T;
 }
@@ -517,6 +517,15 @@ async function blackFrames(p, exe) {
   cp.spawnSync('taskkill', ['/F', '/T', '/IM', 'MeguLit.exe'], { windowsHide: true }); if (!await stopGame()) throw new Stop('restart-unread', 'the game would not close');
   const [run, args] = S.locale !== false && x86(exe) ? localeHelper() : [exe, null]; stages.push([begun, Date.now()]); cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('alone', e.message)).unref();
   let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } if (!g) throw new Stop('no-window', 'without MeguLit'); await sleep(6000); for (const s of S.steps || []) await step(s); await look('game');
+}
+/* CLOUD_TURNS=black-states: the same line all the time, one thing of MeguLit's less at a time */
+async function blackStates() {
+  const count = async (who, hwnd) => { for (let i = 0; i < 3; i++) { await sleep(1500); await still(who, i, 6000, hwnd); } }, altH = async () => { await front(await game()); await desk('key', VK.h, 'alt'); await sleep(2500); };
+  const layer = async () => (await desk('wins')).find(x => x.title === 'MeguLit tools'), running = () => (cp.spawnSync('tasklist', ['/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true }).stdout.match(/^"[^"]+","\d+"/gm) || []).filter(l => /megulit|galwindow|hookbridge|node\.exe|webview|wgc/i.test(l)), note = (who, v) => { (R.states ||= []).push([who, v]); log('state', who, v); };
+  await count('normal'); await altH(); await count('alt-h'); await altH(); await count('normal-again');
+  const w = await layer(); if (w) { await desk('away', w.hwnd, -20000, w.rect[1], 'keep'); await sleep(1000); await count('layer-away', w.hwnd); await desk('away', w.hwnd, w.rect[0], w.rect[1]); } else note('layer-away', 'no layer window');
+  note('before kill', running()); cp.spawnSync('taskkill', ['/F', '/IM', 'MeguLit.exe'], { windowsHide: true }); await sleep(2500); note('MeguLit.exe ended', running()); if (await game()) await count('ended');
+  for (const n of [...new Set(running().map(l => l.match(/^"([^"]+)"/)[1]))]) if (/^(galwindow|hookbridge|megulit)/i.test(n)) cp.spawnSync('taskkill', ['/F', '/IM', n], { windowsHide: true }); await sleep(2500); note('its helpers ended', running()); if (await game()) await count('all-ended');
 }
 /* Opened again and again, with MeguLit or without it: how often does the game stop answering? The sample's first steps up to its first click, then twenty seconds */
 async function opens(exe, times, start) {
@@ -698,6 +707,7 @@ function finish() {
     });
     if (process.env.CLOUD_TURNS === 'looks') { say('looks'); let was = p.text; for (let i = 0; i < 7; i++) { await sleep(3500); if (isChoice(p)) { await choice(p); p = await probe(); } was = p.text; await advance(p); p = await nextLine(was, 5000); } await sleep(3500); LOOKS.on = false; return finish(); }
     if (process.env.CLOUD_TURNS === 'survey') { say('survey'); await advance(p); await sleep(3000); for (const s of S.survey || []) await step(s); return finish(); }
+    if (process.env.CLOUD_TURNS === 'black-states') { say('states'); await blackStates(); return finish(); }
     if (process.env.CLOUD_TURNS === 'black') { say('black'); await blackFrames(p, exe); return finish(); }
     if (process.env.CLOUD_TURNS === 'alone') { say('both'); await sideBySide(p, exe); return finish(); }
     if (S.loadFirst && S.load) try { say('load'); const b = begun; await loadAgain(p); begun = b; p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } // options or a fight come soon: saved on the first lines

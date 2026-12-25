@@ -41,6 +41,7 @@ static class Desk {
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int n);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint f);
   [DllImport("user32.dll")] static extern uint MapVirtualKey(uint c, uint t);
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] i, int cb);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string d, int n, ref DEVMODE m);
@@ -87,7 +88,7 @@ static class Desk {
     var r = CreateRectRgn(0, 0, 0, 0); try { if (GetWindowRgn(h, r) == 0) return null; uint n = GetRegionData(r, 0, null); var b = new byte[Math.Max(32, n)]; GetRegionData(r, n, b); var o = new int[(b.Length - 32) / 4]; Buffer.BlockCopy(b, 32, o, 0, o.Length * 4); return o; } finally { DeleteObject(r); }
   }
   /* the last seconds of a part of the screen, all the time: what happens without a press is only known afterwards, from the logs */
-  static Rectangle Around; static volatile bool Rolling; static readonly List<KeyValuePair<double, Bitmap>> Ring = new List<KeyValuePair<double, Bitmap>>();
+  static Rectangle Around; static volatile bool Rolling, Away; static readonly List<KeyValuePair<double, Bitmap>> Ring = new List<KeyValuePair<double, Bitmap>>();
   static void Roll() {
     var clock = System.Diagnostics.Stopwatch.StartNew(); double start = Now(); while (Rolling) { double t = clock.Elapsed.TotalMilliseconds; Bitmap b = null;
       lock (Ring) if (Ring.Count >= 130) { b = Ring[0].Value; Ring.RemoveAt(0); } if (b == null) b = new Bitmap(Around.Width, Around.Height, PixelFormat.Format24bppRgb);
@@ -144,6 +145,7 @@ static class Desk {
       case "watched": if (Watcher != null) Watcher.Join(); Watcher = null; return new { times = Times, windows = Shapes };
       case "seen": { var o = new List<string>(); if (Seen.Count == 0) return o; var k = Seen[a[1] == "last" ? Seen.Count - 1 : 0]; foreach (var f in Seen) { var s = new StringBuilder(); for (int i = 2; i + 3 < a.Length; i += 4) {
             var r = Rectangle.Intersect(new Rectangle(0, 0, Part.Width, Part.Height), new Rectangle(n(i) - Part.X, n(i + 1) - Part.Y, n(i + 2), n(i + 3))); double spread = 0, like = r.Width < 4 || r.Height < 4 ? 0 : Like(k, f, r, out spread); s.Append(spread < 10 ? '-' : like >= .5 ? '1' : '0'); } o.Add(s.ToString()); } return o; }
+      case "away": { Away = false; var w = new IntPtr(long.Parse(a[1])); int x = n(2), y = n(3); if (a.Length < 5) return SetWindowPos(w, IntPtr.Zero, x, y, 0, 0, 0x15); Thread.Sleep(60); Away = true; new Thread(() => { while (Away) { SetWindowPos(w, IntPtr.Zero, x, y, 0, 0, 0x15); Thread.Sleep(20); } }) { IsBackground = true }.Start(); return true; } // "keep": put there again and again, MeguLit brings its window back
       case "levels": { var o = new List<double>(); foreach (var f in Seen) { long t = 0; foreach (var v in f) t += v; o.Add(Math.Round((double)t / f.Length, 1)); } return o; }
       case "pick": { var f = Seen[n(1)]; var b = new Bitmap(Part.Width, Part.Height, PixelFormat.Format24bppRgb); var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb); var row = new byte[b.Width * 3];
         for (int y = 0; y < b.Height; y++) { for (int x = 0; x < b.Width; x++) row[x * 3] = row[x * 3 + 1] = row[x * 3 + 2] = f[y * b.Width + x]; Marshal.Copy(row, 0, d.Scan0 + y * d.Stride, row.Length); } b.UnlockBits(d); Bitmap old; if (Frames.TryGetValue(a[2], out old)) old.Dispose(); Frames[a[2]] = b; return true; }
