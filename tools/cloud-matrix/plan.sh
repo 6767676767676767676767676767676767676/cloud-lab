@@ -15,6 +15,6 @@ echo "sha=$sha"
 key hook32 "$common|native/(megulithook|mages|shared)/"
 key hook64 "$common|native/(megulithook|mages|shared)/"
 key dlls "$common|native/[^/]+/|native/vsx86\.cmd" 'native/(megulithook|mages|macos|text-detect|text-erase)/'
-key bridge "$common|native/[^/]+$|engine/|services/original-engines/cx.*schemes\.json|tools/build-(reader-bridge|tray-icon)\.ps1"
+key bridge "$common|native/[^/]+$|engine/|services/original-engines/.*\.json|tools/build-(reader-bridge|tray-icon)\.ps1"
 key desktop "$common|desktop/|web/.*\.html$|web/fonts/|tools/build-tray-icon\.ps1"
 echo "app=app-$sha-$own"
