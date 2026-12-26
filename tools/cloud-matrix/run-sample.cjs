@@ -420,7 +420,7 @@ async function choice(p) {
   let c = optionsOf(p); if (!c.length) c = await besideOptions(); await overlaps('choice'); await shot('choice', { box: g.client });
   await readerVisible(false); await sleep(350); await shot('choice-reader-hidden', { box: g.client }); await readerVisible(true);
   const C = { items: c.map(e => e.t), options: p.options, cls: p.cls, cn: p.cn }; log('options', p.options); R.choices.push(C); if (!c.length) return;
-  const part = S.pressPart?.[pressTurn++ % S.pressPart.length], own = c[0].parts?.[part]; const r = own || c[0].r[c[0].r.length >> 1]; if (c[0].parts) log('press', part, 'at', [r[0] + (r[2] >> 1), r[1] + (r[3] >> 1)], c.map(e => e.parts), 'game', g.client, 'page', o);
+  const part = S.pressPart?.[pressTurn++ % S.pressPart.length], own = c[0].parts?.[part]; if (own && part === 'reading') own.splice(1, 1, own[1] + (own[3] >> 2)); /* its lower part: the upper one can stand above the button */ const r = own || c[0].r[c[0].r.length >> 1]; if (c[0].parts) log('press', part, 'at', [r[0] + (r[2] >> 1), r[1] + (r[3] >> 1)], c.map(e => e.parts), 'game', g.client, 'page', o);
   await desk('click', r[0] + o[0] + (r[2] >> 1), r[1] + o[1] + (r[3] >> 1)); await sleep(1800); const q = await probe(); C.taken = !isChoice(q); C.pressed = own ? part : c[0].beside ? 'translation' : 'letters'; log('picked', C.pressed, C.taken); chosen = true; await shot('choice-after', { box: g.client });
 }
 /* Ten lines in a row turned like a player does, with every frame of the reader page watched */
