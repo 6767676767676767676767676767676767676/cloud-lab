@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Compiled anew for the final count of 2026-12-26: this line is part of every key of the kept parts.
 # Builds a MeguLit folder that runs, on a hosted Windows machine, from any checkout.
 #   build.ps1 -Source <checkout> -Part <part> -Out <folder>  compile one part; its programs go to the folder
 #   build.ps1 -Source <checkout> -Parts <folder> -Out <folder to create>  put the parts together as an app folder
