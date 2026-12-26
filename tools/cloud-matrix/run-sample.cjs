@@ -313,7 +313,15 @@ async function again(exe, begin) {
   try { await begin(); } catch (e) { why('restart-unread', `${e.code || ''} ${e.detail || e.message}`); await shot('restart-stopped').catch(() => 0); }
 }
 /* Saves here, goes on two lines and loads: the saved line has to be MeguLit's at once. Where it never came to MeguLit it counts as a line missed, and the ones after it are looked at */
+/* RPG Maker saves on the map only: on to the end of the talk, save there, back to the title, load, and the first talk after it */
+async function loadMap(p) {
+  let empty = 0; for (let i = 0; i < 90 && empty < 2 && left() > 6 * 60000; i++) { const was = p.text; if (isChoice(p)) await choice(p); else await advance(p); p = await settle(was, 2500); const up = body(p) && p.text !== was && await lineUp(p); empty = up ? 0 : empty + 1; }
+  if (empty < 2) { log('load', 'the talk never ended'); return unjudged('load'); }
+  for (const s of S.loadMap) await step(s, 'page-load'); begun = 'load'; for (let i = 0; i < 4 && !R.lost && !R.firsts?.load?.some(l => l.good); i++) { const was = p.text; if (i) await advance(p); p = await nextLine(was, 5000); if (body(p) && p.text !== was) await firstLine(p); }
+  R.lost = false; if (!R.firsts?.load?.length) unjudged('load');
+}
 async function loadAgain(p) {
+  if (S.loadMap) return loadMap(p);
   if (R.backlog?.back === false && !MENU) { await at(await game(), .5, .5, 'right'); await sleep(2000); } // the last right click for the log opened the game's menu
   if (S.over) { await pageOver(); p = await probe(); }
   if (S.saveAt) for (let i = 0; i < 40 && !p.text.includes(S.saveAt); i++) { const was = p.text; if (isChoice(p)) await choice(p); else await advance(p); p = await nextLine(was, 3500); } // one line in particular, wherever the story has it
@@ -770,7 +778,7 @@ function finish() {
       if (few) { if (turning === 1) await cdp('/reader/', watcher(), 5000).catch(() => 0); p = await turn(p, async () => (went = await advance(p)) ? nextLine(prev, 3500) : p); } else went = await advance(p); if (!went) throw new Stop('game-exited', 'while turning pages'); await sleep(500);
     }
     p = await settle('', 2500); for (let i = 0; i < 4 && [...p.text].filter(c => /[ぁ-んァ-ヶ一-龠]/.test(c)).length < 8 && !isChoice(p); i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); } // 「……」 is too little to see come and go
-    if (R.stuck && body(p) && p.text !== prev) R.stuck = false; /* a film, over by now */ say('log'); const up = await lineUp(p); if (!up && R.stuck) { R.stuck = false; log('stuck without a line: a title or a film'); } if (!WALK) { if (up) await backlog(p); else unjudged('log'); } /* RPG Maker has none */ p = await probe(); if (S.load && !S.loadFirst) try { say('load'); await loadAgain(p); p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } if (S.again) try { say('begin again'); begun = 'reopen'; oldLine = (await probe()).text; for (const s of S.again) await step(s); p = await reachText(); } catch (e) { log('begin again', e.code || e.message); unjudged('begin again'); p = await probe(); } say('close MeguLit'); await leaveMeguLit(p);
+    if (R.stuck && body(p) && p.text !== prev) R.stuck = false; /* a film, over by now */ say('log'); const up = await lineUp(p); if (!up && R.stuck) { R.stuck = false; log('stuck without a line: a title or a film'); } if (!WALK) { if (up) await backlog(p); else unjudged('log'); } /* RPG Maker has none */ p = await probe(); if (S.loadMap || S.load && !S.loadFirst) try { say('load'); await loadAgain(p); p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } if (S.again) try { say('begin again'); begun = 'reopen'; oldLine = (await probe()).text; for (const s of S.again) await step(s); p = await reachText(); } catch (e) { log('begin again', e.code || e.message); unjudged('begin again'); p = await probe(); } say('close MeguLit'); await leaveMeguLit(p);
     if (S.rejoin) { // MeguLit alone comes back to the game it left
       say('rejoin'); begun = 'rejoin'; clock = Date.now(); arm(LIMIT); if (startTask(['up', APP])) { await sleep(6000); try { await begin(); } catch (e) { why('rejoin-unread', `${e.code || ''} ${e.detail || e.message}`); } }
       cp.spawnSync('taskkill', ['/F', '/T', '/IM', 'MeguLit.exe'], { windowsHide: true }); await sleep(2000); }
