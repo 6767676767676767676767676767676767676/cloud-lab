@@ -411,7 +411,7 @@ async function logAtChoice(p) {
   await at(g, .5, .35, 'right'); log('box show', new Date().toISOString()); await rest(); const t1 = Date.now(); C.shown = []; for (let t = 0; t < 8000; t = Date.now() - t1) { await desk('grab', 'c1'); C.shown.push([t, await same('c0', 'c1')]); if (C.shown.length % 5 === 2) await shot('box-back', { box: g.client, frame: 'c1' }); await sleep(400); } log('box shown', C.shown);
 }
 /* options left to the game as pictures, with only a reading and a translation set beside them: the press goes to MeguLit's own translation, which has to pick the option too */
-const besideOptions = async () => { try { return JSON.parse(await cdp('/reader/', "JSON.stringify([...document.querySelectorAll('.megulit-choice-layer .megulit-choice')].filter(e=>e.checkVisibility()).map(e=>{const j=e.querySelector('.megulit-choice-jp'),n=e.querySelector('.megulit-choice-cn'),q=n&&n.textContent.trim()?n:j,b=q.getBoundingClientRect(),box=x=>{const a=x&&x.getBoundingClientRect();return a&&a.width?[a.left,a.top,a.width,a.height].map(Math.round):null};return{parts:{letters:box(j),reading:box(j?.querySelector('rt')),translation:box(n)},t:j?.textContent||'',beside:true,r:b.width?[[b.left,b.top,b.width,b.height]]:[]}}).filter(e=>e.r.length))", 5000)); } catch (e) { log('beside', e.message); return []; } };
+const besideOptions = async () => { try { return JSON.parse(await cdp('/reader/', "JSON.stringify([...document.querySelectorAll('.megulit-choice-layer .megulit-choice')].filter(e=>e.checkVisibility()).map(e=>{const j=e.querySelector('.megulit-choice-jp'),n=e.querySelector('.megulit-choice-cn'),q=n&&n.textContent.trim()?n:j,b=q.getBoundingClientRect(),box=x=>{const a=x&&x.getBoundingClientRect();return a&&a.width?[a.left,a.top,a.width,a.height].map(Math.round):null};const w=j&&document.createTreeWalker(j,4),l=[];for(let x;w&&(x=w.nextNode())&&l.length<2;)if(!x.parentElement.closest('rt'))for(let i=0;i<x.length&&l.length<2;i++){const a=document.createRange();a.setStart(x,i);a.setEnd(x,i+1);const z=a.getBoundingClientRect();if(z.width)l.push(z)}const gap=l.length>1?[l[1].left-3,l[1].top,4,l[1].height].map(Math.round):null;return{parts:{gap,letters:box(j),reading:box(j?.querySelector('rt')),translation:box(n)},t:j?.textContent||'',beside:true,r:b.width?[[b.left,b.top,b.width,b.height]]:[]}}).filter(e=>e.r.length))", 5000)); } catch (e) { log('beside', e.message); return []; } };
 async function choice(p) {
   if (S.choiceLog && !R.choiceLog) { await logAtChoice(p); p = await probe(); }
   const g = await game(), o = await origin(); let s = await probe(); for (let k = 0; k < 10 && !(s.options.length && s.options.every(q => TRANSLATED(q.cn))); k++) { await sleep(600); s = await probe(); } /* the options' translations come later */ if (isChoice(s)) p = s;
@@ -730,6 +730,22 @@ async function coldSave(p, exe) {
   for (let i = 0; i < 4; i++) { await desk('wheel', 1); await sleep(400); } await sleep(2000); await look('cold-log');
   if (S.list) { await at(await game(), .5, .35, 'right'); await sleep(2000); await look('cold-log-left'); for (const s of S.list) await step(s, 'cold-list'); }
 }
+/* CLOUD_TURNS=presses: does every press do what it does in the game: one line on for one press, none for a press on MeguLit's letters, the game's own menu for the right button, and an option taken wherever it is pressed */
+async function presses(p) {
+  const K = R.presses = { seen: [], picks: [] };
+  if (S.loadFirst) for (const s of S.save) await step(s, 'page-save');
+  if (!S.pressPart) {
+    for (let i = 0; i < 5; i++) { if (isChoice(p)) { await choice(p); p = await probe(); continue; } const was = p.text, seen = [], t0 = Date.now(); await advance(p); while (Date.now() - t0 < 5000) { p = await probe(); if (p.text && p.text !== (seen.length ? seen[seen.length - 1][1] : was)) seen.push([Date.now() - t0, p.text]); await sleep(120); } K.seen.push([was, seen]); log('one press', was, seen); await shot('press-line'); }
+    p = await settle('', 2500); const was = p.text; await clickWord(p); await sleep(2500); p = await probe(); K.word = [was, p.text, R.word]; log('word press', K.word); await shot('word-after');
+    let g = await game(); await at(g, .5, .35, 'right'); await sleep(2500); await shot('right-press', { max: 1280 }); await at(await game(), .5, .35, 'right'); await sleep(2500); await shot('right-again', { max: 1280 }); K.alive = !!(await game()); save(); return;
+  }
+  for (const [n, part] of S.pressPart.entries()) {
+    if (n) { for (const s of S.load) await step(s, 'page-load'); await sleep(2000); p = await probe(); }
+    for (let i = 0; i < 80 && !isChoice(p) && left() > 2 * 60000; i++) { const was = p.text; await advance(p); p = await nextLine(was, 3500); }
+    if (!isChoice(p)) { K.picks.push([part, 'no options came']); log('pick', part, 'no options came'); continue; }
+    pressTurn = n; await choice(p); p = await probe(); const at_ = p.text; if (!isChoice(p)) { await advance(p); p = await nextLine(at_, 3500); } K.picks.push([part, R.choices[R.choices.length - 1]?.taken, at_, p.text]); log('pick', ...K.picks[K.picks.length - 1]); await shot('pick-after'); save();
+  }
+}
 function finish() {
   try { const H = fs.readFileSync(path.join(OUT, 'hang', 'hang.txt'), 'utf8').split(/\r?\n/).filter(Boolean).map(l => [Date.parse(l.split(' ')[0]), l.split(' ').slice(3).join(' ')]); for (const [t, d] of H) { const s = stages.filter(s => s[1] < t).pop(); if (s) (s[2] ||= []).push(d); } } catch { } R.hangs = Object.fromEntries(stages.map(s => [s[0], s[2] || []])); for (const s of stages) if (s[2]) why('hang', s[0]); // each start, and the dumps of one that stopped answering for 20 seconds
   if (R.firsts) { R.starts = starts(R.firsts); if (R.firsts.restart?.length && R.starts.restart !== 1) why('not-learned', `after a restart from line ${R.starts.restart || 'none'}`); if (R.starts.reopen === null) unjudged('begun again'); else if (R.firsts.reopen?.length && R.starts.reopen !== 1) why('not-learned', `begun again from line ${R.starts.reopen || 'none'}`); if (R.firsts.load?.length && R.starts.load !== 1) why('not-learned', `after loading from line ${R.starts.load || 'none'}`); if (R.firsts.rejoin?.length && R.starts.rejoin !== 1) why('not-learned', `joined again from line ${R.starts.rejoin || 'none'}`); }
@@ -778,6 +794,7 @@ function finish() {
     if (process.env.CLOUD_TURNS === 'survey') { say('survey'); await advance(p); await sleep(3000); for (const s of S.survey || []) await step(s); return finish(); }
     if (process.env.CLOUD_TURNS === 'black-states') { say('states'); await blackStates(); return finish(); }
     if (process.env.CLOUD_TURNS === 'black') { say('black'); await blackFrames(p, exe); return finish(); }
+    if (process.env.CLOUD_TURNS === 'presses') { say('presses'); await presses(p); return finish(); }
     if (process.env.CLOUD_TURNS === 'coldsave') { await coldSave(p, exe); return finish(); }
     if (process.env.CLOUD_TURNS === 'alone') { say('both'); await sideBySide(p, exe); return finish(); }
     if (S.loadFirst && S.load) try { say('load'); const b = begun; await loadAgain(p); begun = b; p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } // options or a fight come soon: saved on the first lines
