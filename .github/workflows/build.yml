@@ -71,7 +71,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}", KEYS: "${{ needs.plan.outputs.keys }}" }
         run: |
           for ((i = 0; i < 60; i++)); do
-            kept=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" --jq '.actions_caches[].key'); miss=''
+            kept=$(timeout 60 gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" --jq '.actions_caches[].key') || true; miss=''
             for k in $(node -p 'Object.values(JSON.parse(process.env.KEYS)).join(" ")'); do grep -qxF "$k" <<< "$kept" || miss=1; done; [ -z "$miss" ] && break; sleep 10
           done
       - { uses: actions/cache/restore@v4, with: { path: parts/hook32, key: "${{ fromJSON(needs.plan.outputs.keys).hook32 }}", fail-on-cache-miss: true, enableCrossOsArchive: true } }
