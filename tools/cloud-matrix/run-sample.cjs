@@ -322,7 +322,7 @@ async function loadMap(p) {
 }
 async function loadAgain(p) {
   if (S.loadMap) return loadMap(p);
-  if (R.backlog?.back === false && !MENU) { await at(await game(), .5, .5, 'right'); await sleep(2000); } // the last right click for the log opened the game's menu
+  if (R.backlog?.back === false && !MENU && S.menuAfterLog) { await at(await game(), .5, .5, 'right'); await sleep(2000); } // the last right click for the log opened the game's menu
   if (S.over) { await pageOver(); p = await probe(); }
   if (S.saveAt) for (let i = 0; i < 40 && !p.text.includes(S.saveAt); i++) { const was = p.text; if (isChoice(p)) await choice(p); else await advance(p); p = await nextLine(was, 3500); } // one line in particular, wherever the story has it
   p = await settle('', 2500); const saved = p.text; if (!body(p)) return unjudged('load'); const look = async name => { const g = await game(); await readerVisible(false); await sleep(350); await desk('grab', name); await readerVisible(true); return g; }; await look('saved'); for (const s of S.save || []) await step(s, 'page-save');
