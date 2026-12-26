@@ -245,13 +245,20 @@ async function alone(exe) {
 }
 
 /* ---- playing ---- */
-async function step(line) { // the sample's own way to the dialogue: "c .5 .6" click, "r" right click, "k enter", "h ctrl 3" hold, "w 5" wait
+async function step(line, page) { // the sample's own way to the dialogue: "c .5 .6" click, "r" right click, "k enter", "h ctrl 3" hold, "w 5" wait
   const [k, a, b] = line.trim().split(/\s+/), g = await game(); log('step', line, await desk('pointer'));
   if (k === 'w') await sleep(a * 1000); else if (!g) return;
   else if (k === 'm') { await front(g); await desk('move', Math.round(g.client[0] + g.client[2] * a), Math.round(g.client[1] + g.client[3] * b)); } else if (k === 'c') await at(g, +a, +b); else if (k === 'r') await at(g, +a || .5, +b || .5, 'right');
   else if (k === 'k') { await front(g); await desk('key', VK[a]); } else if (k === 'h') { await front(g); await desk('hold', VK[a], b * 1000); }
   if (k !== 'w') { await sleep(1200); log('pointer', await desk('pointer')); }
-  await shot('step-' + k, { max: 800 });
+  const at_ = page && await game(); await shot(page || 'step-' + k, at_ ? { box: at_.client, max: 1280 } : { max: 800 }); // page: one of the game's own (save, load, menu), looked at afterwards for MeguLit's letters on it
+}
+/* Opens a page of the game's over the line and leaves it again: when MeguLit's line went, in ms after the press, and whether it came back */
+async function pageOver() {
+  const { open = [], press, leave } = S.over; for (const s of open) await step(s, 'page-menu'); const g = await game(), was = await probe(); if (!g || !body(was)) return; const P = R.page = { text: was.text.slice(0, 20), up: was.up, seen: [] };
+  await desk('grab', 'p0'); await at(g, ...press); const t0 = Date.now(); for (let i = 1; i <= 12; i++) { const t = Date.now() - t0, q = await probe(); await desk('grab', 'p' + i); P.seen.push({ t, grabbed: Date.now() - t0, up: q.up, page: await desk('diff', 'p0', 'p' + i, ...g.client) }); await sleep(60); }
+  for (let i = 1; i <= 12; i++) await shot('page-t' + P.seen[i - 1].grabbed, { box: g.client, max: 800, frame: 'p' + i });
+  await sleep(1500); P.over = (await probe()).up; await shot('page-over', { box: g.client, max: 1280 }); for (const s of leave) await step(s, 'page-left'); const b = await probe(); P.back = b.up && b.text === was.text; log('page over the line', P); save();
 }
 const asked = {}; // a question box, or a small window before the game's own (windowed or full screen): Enter, then its lowest button
 async function dialogs() {
@@ -307,10 +314,12 @@ async function again(exe, begin) {
 }
 /* Saves here, goes on two lines and loads: the saved line has to be MeguLit's at once. Where it never came to MeguLit it counts as a line missed, and the ones after it are looked at */
 async function loadAgain(p) {
+  if (R.backlog?.back === false && !MENU) { await at(await game(), .5, .5, 'right'); await sleep(2000); } // the last right click for the log opened the game's menu
+  if (S.over) { await pageOver(); p = await probe(); }
   if (S.saveAt) for (let i = 0; i < 40 && !p.text.includes(S.saveAt); i++) { const was = p.text; if (isChoice(p)) await choice(p); else await advance(p); p = await nextLine(was, 3500); } // one line in particular, wherever the story has it
-  p = await settle('', 2500); const saved = p.text; if (!body(p)) return unjudged('load'); const look = async name => { const g = await game(); await readerVisible(false); await sleep(350); await desk('grab', name); await readerVisible(true); return g; }; await look('saved'); for (const s of S.save || []) await step(s);
+  p = await settle('', 2500); const saved = p.text; if (!body(p)) return unjudged('load'); const look = async name => { const g = await game(); await readerVisible(false); await sleep(350); await desk('grab', name); await readerVisible(true); return g; }; await look('saved'); for (const s of S.save || []) await step(s, 'page-save');
   for (let i = 0, on = 0; i < 6 && on < 2; i++) { const was = p.text || saved; await advance(p); p = await nextLine(was, 3500); if (p.text && p.text !== was) on++; } /* a press may only close the game's note that it saved, and a new scene takes its time */ if (p.text === saved || !p.text) return unjudged('load');
-  await look('ahead'); begun = 'load'; for (const s of S.load) await step(s); const there = () => p.text === saved || p.text.length > 3 && (saved.includes(p.text) || p.text.includes(saved)), back = async () => { for (const until = Date.now() + 6000; !there() && Date.now() < until;) { await sleep(400); p = await probe(); } }; await back();
+  await look('ahead'); begun = 'load'; const there = () => p.text === saved || p.text.length > 3 && (saved.includes(p.text) || p.text.includes(saved)), back = async () => { for (const until = Date.now() + 6000; !there() && Date.now() < until;) { await sleep(400); p = await probe(); } }; for (const s of S.load) { if (s[0] === '!') { p = await probe(); if (there()) continue; } /* another way, for when the one before did nothing */ await step(s.replace('!', ''), 'page-load'); } p = await probe(); await back();
   /* the game's own picture says whether the saved line is back, whatever MeguLit makes of it */
   const reached = async () => { const g = await look('back'); if (!g) return false; const a = await desk('diff', 'back', 'saved', ...g.client), b = await desk('diff', 'back', 'ahead', ...g.client); log('load picture', { saved: a, ahead: b }); return a < .06 && a < b * .7; };
   let got = there() || await reached(); if (!got) { /* perhaps it asks first */ await shot('load-asks', { max: 1280 }); await dialogs(); await back(); got = there() || await reached(); } if (!got) { await front(await game()); await desk('key', VK.enter); await back(); got = there() || await reached(); }
