@@ -711,6 +711,25 @@ function judge() {
 const EARLY = new Set(['dialog', 'hung', 'download', 'unpack', 'no-program', 'no-window', 'game-exited']);
 
 const stages = []; // every start of the game: [which, when]
+/* CLOUD_TURNS=coldsave: saved while the original is hidden, then the game by itself, no MeguLit, loads that save: are the line, the save page and the log the game's own whole text? Led by the presses of the first start */
+async function coldSave(p, exe) {
+  const T = tape, C = R.cold = {}; tape = null; say('save');
+  for (let i = 0; i < 60 && (i < 5 || S.saveAt && !p.text.includes(S.saveAt) || isChoice(p) || !body(p) || [...p.text].length < 8) && left() > 4 * 60000; i++) { const was = p.text; if (isChoice(p)) await choice(p); else await advance(p); p = await nextLine(was, 3500); }
+  p = await settle('', 2500); C.line = p.text; let g = await game(); await sleep(1500); await shot('cold-line', { box: g.client }); await readerVisible(false); await sleep(400); await shot('cold-line-bare', { box: g.client }); await readerVisible(true);
+  for (const s of S.save) await step(s, 'page-save'); C.after = (await probe()).text; await shot('cold-saved', { box: g.client }); log('cold saved', C); save();
+  say('close both'); cp.spawnSync('powershell', ['-NoProfile', '-Command', 'Get-Process -Id ' + g.pid + ' | ForEach-Object { $_.CloseMainWindow() }'], { windowsHide: true }); await sleep(3000); if (await game()) { await shot('cold-closing', { max: 1280 }); await desk('key', VK.enter); await sleep(4000); } C.closedItself = !(await game());
+  cp.spawnSync('taskkill', ['/F', '/T', '/IM', 'MeguLit.exe'], { windowsHide: true }); const closed = await stopGame();
+  C.running = cp.spawnSync('powershell', ['-NoProfile', '-Command', 'Get-Process | ForEach-Object { $_.ProcessName }'], { encoding: 'utf8', windowsHide: true }).stdout.split(/\r?\n/).filter(n => /^(megulit|galwindow|hookbridge)/i.test(n)); C.game = processes(); log('cold closed', closed, C.running, C.game); if (!closed || C.running.length || C.game.length) throw new Stop('cold-close', JSON.stringify([C.running, C.game]));
+  say('without MeguLit'); begun = 'alone'; clock = Date.now(); arm(LIMIT); const [run, args] = S.locale !== false && x86(exe) ? localeHelper() : [exe, null]; cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('alone', e.message)).unref();
+  g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } if (!g) throw new Stop('no-window', 'without MeguLit');
+  const from = Date.now(); for (const e of T) { await sleep(e.t - T.from - (Date.now() - from)); if (e.a[2] === 'alt') continue; await dialogs(); g = await game(); if (!g) continue; const a = [...e.a]; if (/click|move/.test(a[0]) && e.client) { a[1] = Math.round(g.client[0] + (a[1] - e.client[0]) * g.client[2] / e.client[2]); a[2] = Math.round(g.client[1] + (a[2] - e.client[1]) * g.client[3] / e.client[3]); } await front(g); await desk(...a); }
+  await sleep(3000); g = await game(); if (!g) throw new Stop('game-exited', 'without MeguLit'); await shot('cold-before-load', { box: g.client });
+  const look = async n => { const h = await game(); if (h) await shot(n, { box: h.client }); };
+  for (const s of S.load) await step(s.replace('!', ''), 'page-load'); await sleep(3000); await look('cold-loaded'); await sleep(3000); await look('cold-loaded');
+  for (let i = 0; i < 2; i++) { g = await game(); if (S.advance && S.advance !== 'click') { await front(g); await desk('key', VK[S.advance]); } else await at(g, ...(S.at || [.5, .35])); await sleep(4000); await look('cold-next'); }
+  for (let i = 0; i < 4; i++) { await desk('wheel', 1); await sleep(400); } await sleep(2000); await look('cold-log');
+  if (S.list) { await at(await game(), .5, .35, 'right'); await sleep(2000); await look('cold-log-left'); for (const s of S.list) await step(s, 'cold-list'); }
+}
 function finish() {
   try { const H = fs.readFileSync(path.join(OUT, 'hang', 'hang.txt'), 'utf8').split(/\r?\n/).filter(Boolean).map(l => [Date.parse(l.split(' ')[0]), l.split(' ').slice(3).join(' ')]); for (const [t, d] of H) { const s = stages.filter(s => s[1] < t).pop(); if (s) (s[2] ||= []).push(d); } } catch { } R.hangs = Object.fromEntries(stages.map(s => [s[0], s[2] || []])); for (const s of stages) if (s[2]) why('hang', s[0]); // each start, and the dumps of one that stopped answering for 20 seconds
   if (R.firsts) { R.starts = starts(R.firsts); if (R.firsts.restart?.length && R.starts.restart !== 1) why('not-learned', `after a restart from line ${R.starts.restart || 'none'}`); if (R.starts.reopen === null) unjudged('begun again'); else if (R.firsts.reopen?.length && R.starts.reopen !== 1) why('not-learned', `begun again from line ${R.starts.reopen || 'none'}`); if (R.firsts.load?.length && R.starts.load !== 1) why('not-learned', `after loading from line ${R.starts.load || 'none'}`); if (R.firsts.rejoin?.length && R.starts.rejoin !== 1) why('not-learned', `joined again from line ${R.starts.rejoin || 'none'}`); }
@@ -747,7 +766,7 @@ function finish() {
         await sleep(5000); return call('launch', { id: saved.id, mode: 'learn' }); });
       let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } await shot('window', { max: 1280 });
       if (g) { await sleep(3000); const over = await covering(await game() || g); if (over) { (R.covered ||= []).push({ when: begun + ' window', by: over, shot: await shot('covered', { max: 1280 }) }); log('game window behind', over); } } // before anything was pressed: where the player finds the game
-      if (!g) throw new Stop(alive() ? 'no-window' : 'game-exited', JSON.stringify((await desk('wins')).filter(w => w.client[2] > 60).map(w => [w.title, w.cls, w.client]))); R.window = g.client; save(); if (process.env.CLOUD_TURNS === 'alone') { tape = []; tape.from = Date.now(); }
+      if (!g) throw new Stop(alive() ? 'no-window' : 'game-exited', JSON.stringify((await desk('wins')).filter(w => w.client[2] > 60).map(w => [w.title, w.cls, w.client]))); R.window = g.client; save(); if (/^(alone|coldsave)$/.test(process.env.CLOUD_TURNS || '')) { tape = []; tape.from = Date.now(); }
       say('to the dialogue'); await sleep(3000); const p = await reachText(); R.steps.text = Math.round((Date.now() - started) / 1000); save(); return p;
     };
     // some games end by themselves the first time they start on a new machine, with or without MeguLit: judged by the second start, both are in the result
@@ -759,6 +778,7 @@ function finish() {
     if (process.env.CLOUD_TURNS === 'survey') { say('survey'); await advance(p); await sleep(3000); for (const s of S.survey || []) await step(s); return finish(); }
     if (process.env.CLOUD_TURNS === 'black-states') { say('states'); await blackStates(); return finish(); }
     if (process.env.CLOUD_TURNS === 'black') { say('black'); await blackFrames(p, exe); return finish(); }
+    if (process.env.CLOUD_TURNS === 'coldsave') { await coldSave(p, exe); return finish(); }
     if (process.env.CLOUD_TURNS === 'alone') { say('both'); await sideBySide(p, exe); return finish(); }
     if (S.loadFirst && S.load) try { say('load'); const b = begun; await loadAgain(p); begun = b; p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } // options or a fight come soon: saved on the first lines
     say('lines'); let prev = '', back = 0; const met = new Map();
