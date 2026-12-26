@@ -86,8 +86,9 @@ function freePoint(g, p, o) {
 }
 /* RPG Maker: between two talks somebody has to walk. Straight on until something is in the way, speak to it, then another way */
 const WALK = /RPG/.test(S.engine); let way = 'down';
+let chosen = false; // the same thing is still in front: walk away from it first, or it asks again for ever
 async function roam(prev) {
-  const turn = () => { way = ['up', 'down', 'left', 'right'].filter(d => d !== way)[Math.floor(Math.random() * 3)]; }; let p = await probe(), blocked = false; log('walk');
+  const turn = () => { way = ['up', 'down', 'left', 'right'].filter(d => d !== way)[Math.floor(Math.random() * 3)]; }; let p = await probe(), blocked = false; log('walk'); if (chosen) { chosen = false; const g = await game(); if (g) { await front(g); for (let k = 0; k < 4; k++) { turn(); await desk('hold', VK[way], 900); await sleep(150); } } }
   for (let k = 0; k < 45 && left() > 3 * 60000; k++) {
     const g = await game(); if (!g) return p; await shutOwn(); await front(g); await desk('key', VK.enter); await sleep(900); p = await probe();
     if (isChoice(p) || body(p) && p.text !== prev) return settle(prev, 2500); if (blocked || Math.random() < .2) turn();
@@ -409,15 +410,17 @@ async function logAtChoice(p) {
   await at(g, .5, .35, 'right'); log('box hide', new Date().toISOString()); await rest(); await sleep(700); await shot('box-hidden', { box: g.client }); await sleep(1800); await shot('box-hidden', { box: g.client });
   await at(g, .5, .35, 'right'); log('box show', new Date().toISOString()); await rest(); const t1 = Date.now(); C.shown = []; for (let t = 0; t < 8000; t = Date.now() - t1) { await desk('grab', 'c1'); C.shown.push([t, await same('c0', 'c1')]); if (C.shown.length % 5 === 2) await shot('box-back', { box: g.client, frame: 'c1' }); await sleep(400); } log('box shown', C.shown);
 }
+/* options left to the game as pictures, with only a reading and a translation set beside them: the press goes to MeguLit's own translation, which has to pick the option too */
+const besideOptions = async () => { try { return JSON.parse(await cdp('/reader/', "JSON.stringify([...document.querySelectorAll('.megulit-choice-layer .megulit-choice')].filter(e=>e.checkVisibility()).map(e=>{const j=e.querySelector('.megulit-choice-jp'),n=e.querySelector('.megulit-choice-cn'),q=n&&n.textContent.trim()?n:j,b=q.getBoundingClientRect();return{t:j?.textContent||'',beside:true,r:b.width?[[b.left,b.top,b.width,b.height]]:[]}}).filter(e=>e.r.length))", 5000)); } catch (e) { log('beside', e.message); return []; } };
 async function choice(p) {
   if (S.choiceLog && !R.choiceLog) { await logAtChoice(p); p = await probe(); }
   const g = await game(), o = await origin(); let s = await probe(); for (let k = 0; k < 10 && !(s.options.length && s.options.every(q => TRANSLATED(q.cn))); k++) { await sleep(600); s = await probe(); } /* the options' translations come later */ if (isChoice(s)) p = s;
   if (!R.choices.length && isChoice(s)) { // the player thinks for a while: what was drawn has to stay
     const H = []; for (let k = 0; k < 20; k++) { await sleep(500); s = await probe(); H.push([s.options.length, s.options.filter(q => TRANSLATED(q.cn)).length, s.options.filter(q => q.ruby).length]); } R.choiceHold = H; log('options over ten seconds [there, translated, with readings]', H); if (isChoice(s)) p = s; }
-  const c = optionsOf(p); await overlaps('choice'); await shot('choice', { box: g.client });
+  let c = optionsOf(p); if (!c.length) c = await besideOptions(); await overlaps('choice'); await shot('choice', { box: g.client });
   await readerVisible(false); await sleep(350); await shot('choice-reader-hidden', { box: g.client }); await readerVisible(true);
   const C = { items: c.map(e => e.t), options: p.options, cls: p.cls, cn: p.cn }; log('options', p.options); R.choices.push(C); if (!c.length) return;
-  const r = c[0].r[c[0].r.length >> 1]; await desk('click', r[0] + o[0] + (r[2] >> 1), r[1] + o[1] + (r[3] >> 1)); await sleep(1800); const q = await probe(); C.taken = !isChoice(q); await shot('choice-after', { box: g.client });
+  const r = c[0].r[c[0].r.length >> 1]; await desk('click', r[0] + o[0] + (r[2] >> 1), r[1] + o[1] + (r[3] >> 1)); await sleep(1800); const q = await probe(); C.taken = !isChoice(q); C.pressed = c[0].beside ? 'translation' : 'letters'; chosen = true; await shot('choice-after', { box: g.client });
 }
 /* Ten lines in a row turned like a player does, with every frame of the reader page watched */
 /* One turn of the page, looked at 60 times a second: letters that stay must not leave for even one picture, and between two pages the box may not stand empty
