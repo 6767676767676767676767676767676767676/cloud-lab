@@ -359,7 +359,7 @@ async function reachText() {
     await sleep(2000);
   }
   if (seen) return probe();
-  throw new Stop('no-text', `the picture changed ${changed} times`);
+  busy(); throw new Stop('no-text', `the picture changed ${changed} times`);
 }
 const TRANSLATED = s => !!s && !/翻译暂不可用|暂时无法翻译|翻译中/.test(s);
 async function inspect(i, prev, again = 0) {
@@ -663,6 +663,8 @@ async function backlog(p) {
   }
 }
 /* What is left of a game after MeguLit went: its processes and windows, and what Windows wrote down about a crash */
+/* how busy the game and the machine are, over five seconds: a page too slow to answer, or one that never will */
+function busy() { try { log('cpu', cp.execFileSync('powershell', ['-NoProfile', '-Command', "$a = @{}; Get-Process | ForEach-Object { $a[$_.Id] = $_.CPU }; Start-Sleep 5; Get-Process | Where-Object { $a.ContainsKey($_.Id) } | ForEach-Object { [pscustomobject]@{ n = $_.ProcessName; p = $_.Id; c = [math]::Round(($_.CPU - $a[$_.Id]) / 5 * 100) } } | Sort-Object c -Descending | Select-Object -First 8 | ForEach-Object { \"$($_.n)/$($_.p)=$($_.c)%\" }"], { encoding: 'utf8', timeout: 60000 }).trim().replace(/\s+/g, ' '), 'cores', require('node:os').cpus().length); } catch (e) { log('cpu', e.message); } }
 function processes() { try { return cp.execFileSync('powershell', ['-NoProfile', '-Command', "Get-Process | Where-Object Path | ForEach-Object { \"$($_.Id)|$($_.Path)\" }"], { encoding: 'utf8' }).split(/\r?\n/).filter(x => inside(x.split('|')[1])).map(x => x.split('|')[0] + ' ' + path.basename(x)); } catch { return ['?']; } }
 function crashes() { try { return cp.execFileSync('powershell', ['-NoProfile', '-Command', "Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='Application Error','Windows Error Reporting','Application Hang';StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue | Select-Object -First 4 | ForEach-Object { ($_.TimeCreated.ToString('HH:mm:ss') + ' ' + $_.Message) -replace '\\s+',' ' }"], { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean).map(x => x.slice(0, 500)); } catch { return []; } }
 /* Closed on the line on screen. "Came back" is judged by two pictures of that very line: the game's own after Alt+H, and the one with the original hidden */
