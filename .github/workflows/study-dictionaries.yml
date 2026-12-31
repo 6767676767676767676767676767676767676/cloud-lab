@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: 学习词典
+run-name: "学习词典 ${{ inputs.ref || 'feat/study-dictionary-pack' }}"
+# Builds MeguLit's English, Korean and Chinese dictionary packs from the pinned public sources. No secrets are used.
+# On its own branch it runs with every push; once on main, start it by hand.
+on:
+  push: { branches: [study-dictionaries], paths: [".github/workflows/study-dictionaries.yml", "tools/study-dictionaries/**"] }
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch or commit of ilynthn/MeguLit", required: true, default: main }
+      version: { description: "Version of the packs (x.y.z)", required: true, default: "1.0.0" }
+permissions:
+  contents: read
+concurrency: { group: study-dictionaries, cancel-in-progress: true }
+env:
+  REF: ${{ inputs.ref || 'feat/study-dictionary-pack' }}
+  VERSION: ${{ inputs.version || '1.0.0' }}
+jobs:
+  build:
+    name: 编译三个词典包
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: lab, persist-credentials: false }
+      - name: Only from a branch of ilynthn/MeguLit
+        run: |
+          git clone -q --filter=blob:none --no-checkout https://github.com/ilynthn/MeguLit repo && cd repo
+          if sha=$(git rev-parse --verify --quiet --end-of-options "refs/remotes/origin/$REF^{commit}"); then :
+          elif [[ "$REF" =~ ^[0-9a-f]{7,40}$ ]] && sha=$(git rev-parse --verify --quiet "$REF^{commit}") && [ -n "$(git branch -r --contains "$sha")" ]; then :
+          else echo "::error::not a branch of ilynthn/MeguLit, or a commit on one"; exit 1; fi
+          git checkout -q "$sha" && echo "MeguLit $sha"
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Download the sources and compare them with the pins
+        run: node lab/tools/study-dictionaries/fetch.cjs repo/tools/study-dictionary-sources.json sources
+      - name: Keep the small sources for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: sources-small, path: "sources/*.md\nsources/*.txt\nsources/cedict.gz\nsources/report.json", retention-days: 14, if-no-files-found: ignore }
+      - name: Build the packs
+        run: cd repo && /usr/bin/time -v node --max-old-space-size=12000 tools/build-study-dictionaries.cjs ../sources ../pack/runtime/dictionaries/study "$VERSION"
+      - name: Tests against the packs
+        run: |
+          cd repo && (cd tools/playwright && npm ci --ignore-scripts --silent)
+          MEGULIT_STUDY_TEST_PACK="$GITHUB_WORKSPACE/pack" node --test validation/study-dictionary-build.test.cjs validation/study-learning.test.cjs
+      - name: Zip and measure
+        run: node lab/tools/study-dictionaries/zip.cjs pack/runtime/dictionaries/study out "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Look up a sample
+        run: node lab/tools/study-dictionaries/sample.cjs repo pack > out/sample.txt && cat out/sample.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: study-dictionaries, path: out, retention-days: 30, compression-level: 0 }
