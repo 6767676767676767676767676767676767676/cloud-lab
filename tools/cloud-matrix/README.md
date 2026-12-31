@@ -13,6 +13,7 @@
 | `guest/` | 起 MeguLit、调服务接口、读阅读层、截图和输入 |
 | `samples.cjs` `seal.cjs` | 取样本清单、加密结果 |
 | `installshield.cjs` | 不运行安装程序，直接拆开老的 InstallShield 安装包，逐个文件核对 MD5 |
+| `test/` | 用假记录检查判法，不用游戏：`node --test tools/cloud-matrix/test/*.test.cjs` |
 
 样本清单（`CLOUD_MATRIX_SAMPLES`）和口令（`CLOUD_MATRIX_KEY`）在仓库的 Actions 密钥里。日志只有样本编号、结论和原因代码；截图和日志加密后才上传，保留 3 天。样本只用作者或发行方自己公开的免费作品、体验版，以及官方免费引擎包加自写剧本，由机器直接从原地址下载，不进仓库和产物；清单里标了 `keep` 的下过一次后加密放进缓存（`kept.cjs`，对上哈希才用），原站关着也能跑。
 
