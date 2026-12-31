@@ -34,7 +34,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       # Two sources change every day or week. A file that matches its pin is kept from an earlier run and used again, so an
-      # old pin can still be built and the publishers are not asked twice (MDBG asks not to be read by scripts).
+      # old pin can still be built and the publishers are not asked twice (MDBG asks not to be read by scripts, krdict.korean.go.kr
+      # does not answer every runner). Everything but the 3 GB English Wiktionary file is kept.
       - name: Sources kept by earlier runs
         env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         run: |
@@ -46,7 +47,7 @@ jobs:
       - name: Keep the small sources for review
         if: always()
         uses: actions/upload-artifact@v4
-        with: { name: sources-small, path: "sources/*.md\nsources/*.txt\nsources/cedict.gz\nsources/en-zh.jsonl\nsources/report.json", retention-days: 90, if-no-files-found: ignore }
+        with: { name: sources-small, path: "sources/*\n!sources/enwiktionary.jsonl", retention-days: 90, if-no-files-found: ignore }
       - name: Build the packs
         run: cd repo && /usr/bin/time -v node --max-old-space-size=12000 tools/build-study-dictionaries.cjs ../sources ../pack/runtime/dictionaries/study "$VERSION"
       - name: Tests against the packs

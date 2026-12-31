@@ -9,13 +9,13 @@ const [, , list, folder, kept] = process.argv, pins = JSON.parse(fs.readFileSync
 fs.mkdirSync(folder, { recursive: true });
 (async () => {
   const report = {}; let differ = 0;
-  for (const [name, pin] of Object.entries(pins)) {
+  for (const [name, pin] of Object.entries(pins).sort((a, b) => a[1].size - b[1].size)) {
     const file = path.join(folder, name);
     const old = kept && fs.existsSync(kept) ? fs.readdirSync(kept).map(d => path.join(kept, d, name)).find(f => fs.existsSync(f) &&
       fs.statSync(f).size === pin.size && crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex') === pin.sha256) : '';
     if (old) { fs.copyFileSync(old, file); report[name] = { ...pin, same: true, kept: true }; console.log('kept  ', name); continue; }
-    const r = spawnSync('curl', ['-fsSL', '--compressed', '--retry', '5', '--retry-all-errors', '-A', 'dictionary-build', '-o', file, pin.url], { stdio: 'inherit' });
-    if (r.status) { console.log(name, 'DOWNLOAD FAILED', r.status); differ++; continue; }
+    const r = spawnSync('curl', ['-fsSL', '--compressed', '--retry', '4', '--retry-delay', '5', '--retry-all-errors', '--connect-timeout', '30', '--speed-limit', '1000', '--speed-time', '60', '-A', 'dictionary-build', '-o', file, pin.url], { stdio: 'inherit' });
+    if (r.status) { console.error(name + ' did not arrive (curl ' + r.status + '); start the run again'); process.exit(1); }
     const hash = crypto.createHash('sha256'); for await (const c of fs.createReadStream(file)) hash.update(c);
     const got = { size: fs.statSync(file).size, sha256: hash.digest('hex') }, same = got.size === pin.size && got.sha256 === pin.sha256;
     if (!same) differ++;
