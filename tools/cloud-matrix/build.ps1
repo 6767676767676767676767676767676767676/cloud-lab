@@ -41,13 +41,14 @@ if ($Part) {
     $bits = $Part.Substring(4); Edit "$dir\build.cmd" 'in \(32 64\)' "in ($bits)"
     if ($bits -eq '32') { Edit "$dir\build.cmd" '(?m)^cmd /c "%~dp0build-x64\.cmd"[^\r\n]*' 'rem' } else { Edit "$dir\build-x86.cmd" '(?m)^cmake -S ' "exit /b 0`r`ncmake -S " } # the 64-bit build needs headers that only the 32-bit script puts in place
   }
-  # Build.ps1 runs its sections one after another; a part keeps its own ones. A section that cannot be found stops the build.
+  # Build.ps1 runs its sections one after another; a part keeps its own ones. Where two starts are given, the first is the
+  # one since the components are only rebuilt when they changed (Invoke-NativeStep). A section that cannot be found stops the build.
   $script = if (Test-Path "$Source\tools\Build.ps1") { "$Source\tools\Build.ps1" } else { "$Source\Build.ps1" } # the root before #2693
   $t = [IO.File]::ReadAllText($script); $cut = [ordered]@{
-    prepare = "& (Join-Path `$taskRoot 'tools/build-tray-icon.ps1')"; hookbridge = '$taskHookPending = '; native = '$taskVsDev = '; stale = '$taskStaleArgs = '; csharp = "& (Join-Path `$taskRoot 'native/Build-GameStyleProbe.ps1')"
-    link = 'if (-not (Test-Path -LiteralPath $taskLld))'; engine = '& $taskCargo build '; desktop = '& $taskCargo rustc ' }
+    prepare = "& (Join-Path `$taskRoot 'tools/build-tray-icon.ps1')"; hookbridge = "Invoke-NativeStep 'hookbridge' ", '$taskHookPending = '; native = '# E667: '; stale = '$taskStaleArgs = '; csharp = "Invoke-NativeStep 'gamestyleprobe' ", "& (Join-Path `$taskRoot 'native/Build-GameStyleProbe.ps1')"
+    link = 'if (-not (Test-Path -LiteralPath $taskLld))'; engine = "Invoke-NativeStep 'engine' ", '& $taskCargo build '; desktop = '& $taskCargo rustc ' }
   $at = [ordered]@{}; $last = 0
-  foreach ($k in $cut.Keys) { $i = $t.IndexOf("`n" + $cut[$k], $last); if ($i -lt 0) { throw "Build.ps1: no section $k" }; $at[$k] = $i + 1; $last = $i + 1 }
+  foreach ($k in $cut.Keys) { $i = -1; foreach ($start in @($cut[$k])) { if ($i -lt 0) { $i = $t.IndexOf("`n" + $start, $last) } }; if ($i -lt 0) { throw "Build.ps1: no section $k" }; $at[$k] = $i + 1; $last = $i + 1 }
   $names = @($cut.Keys); $keep = @{ dlls = 'native'; hook32 = 'native'; hook64 = 'native'; bridge = 'prepare', 'hookbridge', 'native', 'csharp', 'link', 'engine'; desktop = 'prepare', 'link', 'desktop' }[$Part]
   $new = $t.Substring(0, $at.prepare)
   for ($n = 0; $n -lt $names.Count; $n++) { if ($names[$n] -in $keep) { $from = $at[$names[$n]]; $to = if ($n + 1 -lt $names.Count) { $at[$names[$n + 1]] } else { $t.Length }; $new += $t.Substring($from, $to - $from) } }
