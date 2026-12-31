@@ -14,6 +14,8 @@ fs.mkdirSync(folder, { recursive: true });
     const old = kept && fs.existsSync(kept) ? fs.readdirSync(kept).map(d => path.join(kept, d, name)).find(f => fs.existsSync(f) &&
       fs.statSync(f).size === pin.size && crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex') === pin.sha256) : '';
     if (old) { fs.copyFileSync(old, file); report[name] = { ...pin, same: true, kept: true }; console.log('kept  ', name); continue; }
+    // These two are taken by hand only: MDBG does not allow scripts, and both change every few days.
+    if (name === 'cedict.gz' || name === 'en-zh.jsonl') { console.error('no kept copy of ' + name + ' matches its pin; it is not downloaded by script'); process.exit(1); }
     const r = spawnSync('curl', ['-fsSL', '--compressed', '--retry', '4', '--retry-delay', '5', '--retry-all-errors', '--connect-timeout', '30', '--speed-limit', '1000', '--speed-time', '60', '-A', 'dictionary-build', '-o', file, pin.url], { stdio: 'inherit' });
     if (r.status) { console.error(name + ' did not arrive (curl ' + r.status + '); start the run again'); process.exit(1); }
     const hash = crypto.createHash('sha256'); for await (const c of fs.createReadStream(file)) hash.update(c);
