@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 'use strict';
-/* node fetch.cjs <study-dictionary-sources.json> <folder>: downloads every source, prints what arrived beside its pin and
+/* node fetch.cjs <study-dictionary-sources.json> <folder> [kept]: takes every source from an earlier run's
+   files or downloads it, prints what arrived beside its pin and
    fails when any differs. The build verifies the pins again; nothing here can loosen them. */
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto'), zlib = require('node:zlib');
 const { spawnSync } = require('node:child_process');
-const [, , list, folder] = process.argv, pins = JSON.parse(fs.readFileSync(list, 'utf8'));
+const [, , list, folder, kept] = process.argv, pins = JSON.parse(fs.readFileSync(list, 'utf8'));
 fs.mkdirSync(folder, { recursive: true });
 (async () => {
   const report = {}; let differ = 0;
   for (const [name, pin] of Object.entries(pins)) {
     const file = path.join(folder, name);
+    const old = kept && fs.existsSync(kept) ? fs.readdirSync(kept).map(d => path.join(kept, d, name)).find(f => fs.existsSync(f) &&
+      fs.statSync(f).size === pin.size && crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex') === pin.sha256) : '';
+    if (old) { fs.copyFileSync(old, file); report[name] = { ...pin, same: true, kept: true }; console.log('kept  ', name); continue; }
     const r = spawnSync('curl', ['-fsSL', '--compressed', '--retry', '5', '--retry-all-errors', '-A', 'dictionary-build', '-o', file, pin.url], { stdio: 'inherit' });
     if (r.status) { console.log(name, 'DOWNLOAD FAILED', r.status); differ++; continue; }
     const hash = crypto.createHash('sha256'); for await (const c of fs.createReadStream(file)) hash.update(c);

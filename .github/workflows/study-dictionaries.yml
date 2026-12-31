@@ -11,6 +11,7 @@ on:
       version: { description: "Version of the packs (x.y.z)", required: true, default: "1.0.0" }
 permissions:
   contents: read
+  actions: read
 concurrency: { group: study-dictionaries, cancel-in-progress: true }
 env:
   REF: ${{ inputs.ref || 'feat/study-dictionary-pack' }}
@@ -32,12 +33,20 @@ jobs:
           git checkout -q "$sha" && echo "MeguLit $sha"
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
+      # Two sources change every day or week. A file that matches its pin is kept from an earlier run and used again, so an
+      # old pin can still be built and the publishers are not asked twice (MDBG asks not to be read by scripts).
+      - name: Sources kept by earlier runs
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        run: |
+          for id in $(gh api "repos/$GH_REPO/actions/artifacts?name=sources-small&per_page=5" --jq '.artifacts[]|select(.expired|not).id'); do
+            mkdir -p "kept/$id" && gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > kept/a.zip && unzip -q -o kept/a.zip -d "kept/$id" || true
+          done; rm -f kept/a.zip; ls -R kept 2>/dev/null || true
       - name: Download the sources and compare them with the pins
-        run: node lab/tools/study-dictionaries/fetch.cjs repo/tools/study-dictionary-sources.json sources
+        run: node lab/tools/study-dictionaries/fetch.cjs repo/tools/study-dictionary-sources.json sources kept
       - name: Keep the small sources for review
         if: always()
         uses: actions/upload-artifact@v4
-        with: { name: sources-small, path: "sources/*.md\nsources/*.txt\nsources/cedict.gz\nsources/report.json", retention-days: 14, if-no-files-found: ignore }
+        with: { name: sources-small, path: "sources/*.md\nsources/*.txt\nsources/cedict.gz\nsources/en-zh.jsonl\nsources/report.json", retention-days: 90, if-no-files-found: ignore }
       - name: Build the packs
         run: cd repo && /usr/bin/time -v node --max-old-space-size=12000 tools/build-study-dictionaries.cjs ../sources ../pack/runtime/dictionaries/study "$VERSION"
       - name: Tests against the packs
