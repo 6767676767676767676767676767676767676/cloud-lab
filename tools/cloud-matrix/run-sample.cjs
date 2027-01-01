@@ -16,8 +16,20 @@ fs.mkdirSync(OUT, { recursive: true });
 const started = Date.now(), LIMIT = (S.minutes || 17) * 60000; let clock = started; const left = () => LIMIT - (Date.now() - clock); // the download does not count
 const logFile = fs.createWriteStream(path.join(OUT, 'run.log'));
 const log = (...a) => logFile.write(((Date.now() - started) / 1000).toFixed(1) + ' ' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ') + '\n');
-let now = ''; const say = step => { now = step; log('##', step); console.log(id, step); };
+let now = ''; const say = step => { ruled(); steps.push([step, Date.now()]); now = step; log('##', step); console.log(id, step); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+/* The same invariants for every engine (guest/reading-rules.cjs: core/reading-rules.cjs of MeguLit), read off MeguLit's own logs after every step, before the logs are
+   rotated away. A finding belongs to the step it happened in; it carries no text */
+const steps = [], rules = require('./guest/reading-rules.cjs'), told = new Set();
+function ruled() {
+  const at = path.join(APP, 'logs'); if (!fs.existsSync(path.join(at, 'hook-events.log'))) return;
+  try {
+    const logs = { cut: [] }; for (const f of rules.LOGS) { const parts = ['.log.previous', '.log'].map(e => path.join(at, f + e)).filter(p => fs.existsSync(p)).map(p => fs.readFileSync(p, 'utf8')); logs[f] = parts.join('\n'); if (parts.length > 1) logs.cut.push(f); }
+    const { findings, checked } = rules.run(logs); R.rules ||= { findings: [], checked: {} };
+    for (const [k, v] of Object.entries(checked)) R.rules.checked[k] = Math.max(v, R.rules.checked[k] || 0);
+    for (const f of findings) { const key = f.at + f.rule + f.mechanism; if (told.has(key)) continue; told.add(key); const t = Date.parse(f.at), step = steps.filter(s => s[1] <= t).pop()?.[0] || ''; R.rules.findings.push({ step, ...f }); log('rule', step, f); }
+  } catch (e) { log('rules', e.message); }
+}
 const R = { id, engine: S.engine, verdict: '', reasons: [], steps: {}, lines: [], choices: [], shots: [] };
 const save = () => fs.writeFileSync(path.join(OUT, 'result.json'), JSON.stringify(R, null, 1));
 const why = (code, detail = '') => { if (!R.reasons.some(r => r.code === code)) R.reasons.push({ code, detail: String(detail).slice(0, 300) }); log('!!', code, detail); };
@@ -321,6 +333,16 @@ async function loadMap(p) {
   for (const s of S.loadMap) await step(s, 'page-load'); begun = 'load'; for (let i = 0; i < 4 && !R.lost && !R.firsts?.load?.some(l => l.good); i++) { const was = p.text; if (i) await advance(p); p = await nextLine(was, 5000); if (body(p) && p.text !== was) await firstLine(p); }
   R.lost = false; if (!R.firsts?.load?.length) unjudged('load');
 }
+/* The save of this run, loaded in a program started anew: from the title where the sample says how, otherwise from the story just begun */
+let kept = '';
+async function loadCold() {
+  if (!kept || !S.load) return; say('load after the restart');
+  if (S.coldLoad) { if (!await stopGame()) return unjudged('load after the restart'); await call('launch_prepare', { id: R.gameId, mode: 'learn' }); await call('launch', { id: R.gameId, mode: 'learn' }); let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } if (!g) return unjudged('load after the restart'); await sleep(3000); for (const s of S.coldSteps || ['w 25']) await step(s); }
+  begun = 'cold'; for (const s of S.coldLoad || S.load) { if (s[0] === '!' && onSaved(kept, (await probe()).text)) continue; await step(s.replace('!', ''), 'page-cold-load'); }
+  let p = await readBack(probe, kept, 8000, sleep); if (!onSaved(kept, p.text)) { await dialogs(); await desk('key', VK.enter); p = await readBack(probe, kept, 6000, sleep); }
+  await shot('cold-load', { max: 1280 }); log('cold load', { kept, now: p.text }); if (!onSaved(kept, p.text)) return unjudged('load after the restart'); await firstLine(p);
+  for (let i = 0; i < 2 && !R.firsts.cold?.some(l => l.good); i++) { const was = p.text; if (isChoice(p)) break; await advance(p); p = await nextLine(was, 3500); if (p.text && p.text !== was) await firstLine(p); }
+}
 async function loadAgain(p) {
   if (S.loadMap) return loadMap(p);
   if (R.backlog?.back === false && !MENU && S.menuAfterLog) { await at(await game(), .5, .5, 'right'); await sleep(2000); } // the last right click for the log opened the game's menu
@@ -333,7 +355,7 @@ async function loadAgain(p) {
   const reached = async () => { const g = await look('back'); if (!g) return false; const a = await desk('diff', 'back', 'saved', ...g.client), b = await desk('diff', 'back', 'ahead', ...g.client); log('load picture', { saved: a, ahead: b }); return a < .06 && a < b * .7; };
   let got = there() || await reached(); if (!got) { /* perhaps it asks first */ await shot('load-asks', { max: 1280 }); await dialogs(); await back(); got = there() || await reached(); } if (!got) { await front(await game()); await desk('key', VK.enter); await back(); got = there() || await reached(); }
   if (got && !there()) { const from = Date.now(); p = await readBack(probe, saved, 6000, sleep); if (there()) log('load', 'the saved line came', Date.now() - from, 'ms after the picture'); } /* the reader as it is now, not as it was before the picture was looked at */
-  log('load', { saved, now: p.text, got }); let unread = false; if (there()) await firstLine(p); else { unread = true; await shot(got ? 'load-unread' : 'load-lost', { max: 1280 }); if (!got) return unjudged('load'); ((R.firsts ||= {}).load ||= []).push({ text: saved.slice(0, 40), good: false, unread: true }); }
+  log('load', { saved, now: p.text, got }); let unread = false; if (got) kept = saved; if (there()) await firstLine(p); else { unread = true; await shot(got ? 'load-unread' : 'load-lost', { max: 1280 }); if (!got) return unjudged('load'); ((R.firsts ||= {}).load ||= []).push({ text: saved.slice(0, 40), good: false, unread: true }); }
   for (let i = 0; i < 4 && !R.firsts.load?.some(l => l.good) && (unread || !judgeable(R.firsts.load).length); i++) { const was = p.text; if (isChoice(p)) await choice(p); else await advance(p); p = await nextLine(was, 3500); if (p.text && p.text !== was) await firstLine(p); } /* a first line that told nothing: the next ones */
 }
 /* A game that opens on its first line, or was left on one: untouched for ten seconds, that line has to be MeguLit's */
@@ -748,8 +770,11 @@ async function presses(p) {
   }
 }
 function finish() {
+  ruled();
   try { const H = fs.readFileSync(path.join(OUT, 'hang', 'hang.txt'), 'utf8').split(/\r?\n/).filter(Boolean).map(l => [Date.parse(l.split(' ')[0]), l.split(' ').slice(3).join(' ')]); for (const [t, d] of H) { const s = stages.filter(s => s[1] < t).pop(); if (s) (s[2] ||= []).push(d); } } catch { } R.hangs = Object.fromEntries(stages.map(s => [s[0], s[2] || []])); for (const s of stages) if (s[2]) why('hang', s[0]); // each start, and the dumps of one that stopped answering for 20 seconds
   if (R.firsts) { R.starts = starts(R.firsts); if (R.firsts.restart?.length && !judgeable(R.firsts.restart).length) unjudged('restart'); else if (R.firsts.restart?.length && R.starts.restart !== 1) why('not-learned', `after a restart from line ${R.starts.restart || 'none'}`); if (R.starts.reopen === null) unjudged('begun again'); else if (R.firsts.reopen?.length && R.starts.reopen !== 1) why('not-learned', `begun again from line ${R.starts.reopen || 'none'}`); if (R.firsts.load?.length && !judgeable(R.firsts.load).length) unjudged('load'); else if (R.firsts.load?.length && R.starts.load !== 1) why('not-learned', `after loading from line ${R.starts.load || 'none'}`); if (R.firsts.rejoin?.length && R.starts.rejoin !== 1) why('not-learned', `joined again from line ${R.starts.rejoin || 'none'}`); }
+  if (R.firsts?.cold?.length) { if (!judgeable(R.firsts.cold).length) unjudged('load after the restart'); else if (R.starts.cold !== 1) why('not-learned', `loaded after a restart from line ${R.starts.cold || 'none'}`); }
+  for (const f of R.rules?.findings || []) why('rule:' + f.rule, `${f.mechanism}, ${f.step}, ${f.at}, ${f.detail || ''}`);
   if (R.lines.length) judge();
   const down = clicks().filter(c => c.isolated).map(c => [Date.parse(c.at), c.x, c.y]); R.kept = free.filter(f => down.some(d => Math.abs(d[0] - f[0]) < 1500 && Math.abs(d[1] - f[1]) < 3 && Math.abs(d[2] - f[2]) < 3)).map(f => f.slice(1));
   R.verdict = !R.reasons.length ? 'pass' : R.reasons.every(r => r.code === 'log-open') ? 'unjudged' : R.lines.some(l => l.text) ? 'partial' : R.early ? 'not-run' : 'fail'; R.seconds = Math.round((Date.now() - started) / 1000); save();
@@ -768,7 +793,7 @@ function finish() {
     if (many?.[2]) { const [run, args] = S.locale !== false && x86(exe) ? localeHelper() : [exe, null]; await opens(exe, +many[1], async () => { cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('open', e.message)).unref(); }); return finish(); }
     say('megulit'); if (!startTask(['up', APP])) throw new Stop('megulit-start', 'no debugging port'); await sleep(5000);
     const title = path.basename(path.dirname(exe)); const saved = await call('save_game', { title, executable: exe, titleAuto: true }); await sleep(4000);
-    const home = JSON.parse(String(await svc('home', {}))); const rec = home.games?.find(g => g.id === saved.id); R.found = rec && { engine: rec.engine, title: rec.title }; log('library', rec || 'not listed'); await shot('library', { max: 1280 });
+    R.gameId = saved.id; const home = JSON.parse(String(await svc('home', {}))); const rec = home.games?.find(g => g.id === saved.id); R.found = rec && { engine: rec.engine, title: rec.title }; log('library', rec || 'not listed'); await shot('library', { max: 1280 });
     await call('launch_display_save', { id: saved.id, display: 'embed' }).catch(e => log('display', e.detail));
     // The machine's code page is Western: a 32-bit game starts through the Japanese locale helper, the switch a player has in the library
     if (S.locale !== false && x86(exe)) await call('game_locale_mode', { id: saved.id, japanese: true });
@@ -826,7 +851,7 @@ function finish() {
     if (S.rejoin) { // MeguLit alone comes back to the game it left
       say('rejoin'); begun = 'rejoin'; clock = Date.now(); arm(LIMIT); if (startTask(['up', APP])) { await sleep(6000); try { await begin(); } catch (e) { why('rejoin-unread', `${e.code || ''} ${e.detail || e.message}`); } }
       cp.spawnSync('taskkill', ['/F', '/T', '/IM', 'MeguLit.exe'], { windowsHide: true }); await sleep(2000); }
-    await again(exe, begin);
+    await again(exe, begin); try { if (R.firsts?.restart?.length) await loadCold(); } catch (e) { log('load after the restart', e.code || e.message); unjudged('load after the restart'); }
     if (S.survey && left() > 60000) { say('survey'); try { for (const s of S.survey) await step(s); } catch (e) { log('survey', e.message); } } // pictures of the pages a sample's save and title steps are written from
   } catch (e) { if (!(e instanceof Stop)) log(e.stack); why(e.code && e instanceof Stop ? e.code : 'harness', e.detail || e.message); await shot('stopped').catch(() => 0); R.early = EARLY.has(e.code) || /^megulit/.test(e.code) || !(e instanceof Stop);
     if (exe && ['no-window', 'game-exited', 'megulit-launch'].includes(e.code) && !R.lines.length) await alone(exe).catch(x => log('alone', x.message)); }
