@@ -2,7 +2,7 @@
 'use strict';
 /* The first lines of each start judged on made-up records, no game: node --test tools/cloud-matrix/test/*.test.cjs */
 const test = require('node:test'), assert = require('node:assert');
-const { starts, judgeable, wentOn, readBack } = require('../guest/firsts.cjs');
+const { boxEmptied, starts, judgeable, wentOn, readBack } = require('../guest/firsts.cjs');
 const good = text => ({ text, on: .2, bare: .01, part: .2, good: true });
 const bad = text => ({ text, on: .01, bare: .2, part: .01, good: false });
 
@@ -38,4 +38,11 @@ test('S01: saved at options, the empty box under them is not a line missed', () 
   // an empty box without options, or options over a line with the original still there, are judged as before
   assert.strictEqual(starts({ load: [{ ...empty, choice: false }, good('駅へ向かうことにした。')] }).load, 2);
   assert.strictEqual(starts({ load: [{ ...bad('どうする？'), choice: true }, good('駅へ向かうことにした。')] }).load, 2);
+});
+
+test('S01: an empty message window is the engine saying so, never its silence', () => {
+  const row = (s, line, n, more = '') => `2027-01-01T00:00:${s}.000Z ToMe_CHARS engine=krkr line=${line} hidden=${n ? 1 : 0} sw=800 sh=600 vx=0 vy=0 vw=0 vh=0 n=${n} rects=${n ? '1,2,3,4' : ''}${more} text=${n ? '雨が降る' : ''}`;
+  const at = s => Date.parse(`2027-01-01T00:00:${s}.500Z`), log = [row('10', 1, 4), row('20', 1, 0), row('21', 9, 2, ' role=name'), row('30', 2, 4)].join('\r\n');
+  assert.deepStrictEqual(['05', '10', '25', '30'].map(s => boxEmptied(log, at(s))), [false, false, true, false]); // nothing said yet, a line, emptied (a name is no line), the next line
+  assert.strictEqual(boxEmptied('', at('30')), false);
 });

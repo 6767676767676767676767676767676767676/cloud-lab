@@ -27,4 +27,11 @@ function starts(all) {
   }
   return out;
 }
-module.exports = { starts, judgeable, wentOn, onSaved, readBack };
+/* Did the game itself empty its message window, and has it set nothing in it since? `log` is MeguLit's engine-draw.log, `at` the moment. Only the
+   engine's own word for it counts: a line it set and never took away, or an engine that says nothing, is no empty window */
+function boxEmptied(log, at) {
+  let last = null;
+  for (const row of String(log || '').split(/\r?\n/)) { const m = /^(\S+Z) ToMe_CHARS engine=\S+ line=-?\d+ .*? n=(\d+) rects=\S*(.*?) text=/.exec(row); if (!m || /\brole=/.test(m[3])) continue; if (Date.parse(m[1]) > at) break; last = +m[2]; }
+  return last === 0;
+}
+module.exports = { boxEmptied, starts, judgeable, wentOn, onSaved, readBack };
