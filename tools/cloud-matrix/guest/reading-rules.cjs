@@ -83,7 +83,7 @@ function parse(log, raw) {
   if (/^(sentence (piece joined|continues)|drawn pieces: the quotation goes on)/.test(s)) return { at, kind: 'pieces' };
   if ((x = /^replacement (paused|resumed)/.exec(s))) return { at, kind: 'mode', to: x[1] === 'paused' ? 'read' : '' };
   if ((x = /^layer learned (\w+)(: dropped.*)?/.exec(s))) return { at, kind: 'learned', layer: x[1], dropped: !!x[2] };
-  if ((x = /^profile (\S+) match=(\S+) exe=(\S+) .*?\bengine=(\S+)/.exec(s))) return { at, kind: 'profile', game: x[3], match: x[2], engine: x[4] };
+  if ((x = /^profile (\S+) match=(\S+) exe=(\S+) (?:layers=(\S+) )?.*?\bengine=(\S+)/.exec(s))) return { at, kind: 'profile', game: x[3], match: x[2], unknown: /\bengine-uncalibrated\b/.test(x[4] || ''), engine: x[5] };
   return null;
 }
 
@@ -153,7 +153,7 @@ function check(list, { limits = {}, text = false } = {}) {
       if (r.count === s.began && !(r.named && Math.abs(r.named - s.at) < L.outsideMs) && Math.abs(r.back - s.at) > L.outsideMs && !live(r).length && !r.gone.some(l => s.at - l.end < L.settleMs)) add('outside', 'no-line', s, { chars: s.chars, detail: 'the engine set no line in its message window for it' });
     }
     switch (e.kind) {
-      case 'profile': if (e.game !== '-' && e.game !== game) { const keep = run; if (game && r.hid) { finish(e.at); run = { ...fresh(keep.key, e.at), visible: keep.visible, why: keep.why }; } game = e.game; } unknown = e.match === 'engine'; if (e.engine !== 'unknown') engineOf = e.engine; break;
+      case 'profile': if (e.game !== '-' && e.game !== game) { const keep = run; if (game && r.hid) { finish(e.at); run = { ...fresh(keep.key, e.at), visible: keep.visible, why: keep.why }; } game = e.game; } unknown = e.unknown; if (e.engine !== 'unknown') engineOf = e.engine; break;
       case 'page': if (e.idle) { r.page = e.at; r.idle = true; break; } if (r.idle) r.idle = false; else if (r.key && e.at - r.page > 1000) { r.reloaded = e.at; r.told.clear(); r.visible = null; } break;
       case 'scale': scale = e.by; break;
       case 'skip': r.skip = e.at; r.skipping = e.on; break;

@@ -337,7 +337,7 @@ async function loadMap(p) {
 let kept = '';
 async function loadCold() {
   if (!kept || !S.load) return; say('load after the restart');
-  if (S.coldLoad) { if (!await stopGame()) return unjudged('load after the restart'); await call('launch_prepare', { id: R.gameId, mode: 'learn' }); await call('launch', { id: R.gameId, mode: 'learn' }); let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } if (!g) return unjudged('load after the restart'); await sleep(3000); for (const s of S.coldSteps || ['w 25']) await step(s); }
+  if (S.coldSteps) { if (!await stopGame()) return unjudged('load after the restart'); await call('launch_prepare', { id: R.gameId, mode: 'learn' }); await call('launch', { id: R.gameId, mode: 'learn' }); let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } if (!g) return unjudged('load after the restart'); await sleep(3000); for (const s of S.coldSteps) await step(s); }
   begun = 'cold'; for (const s of S.coldLoad || S.load) { if (s[0] === '!' && onSaved(kept, (await probe()).text)) continue; await step(s.replace('!', ''), 'page-cold-load'); }
   let p = await readBack(probe, kept, 8000, sleep); if (!onSaved(kept, p.text)) { await dialogs(); await desk('key', VK.enter); p = await readBack(probe, kept, 6000, sleep); }
   await shot('cold-load', { max: 1280 }); log('cold load', { kept, now: p.text }); if (!onSaved(kept, p.text)) return unjudged('load after the restart'); await firstLine(p);
