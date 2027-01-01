@@ -6,7 +6,7 @@ const fs = require('fs'), path = require('path');
 const stamp = l => { const m = /^(?:\{"at":")?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3})/.exec(l); return m ? Date.parse(m[1] + 'Z') : 0; };
 function read(dir, most = 4 << 20) { // the end of a long log is enough right after the turn
   const out = [];
-  for (const f of fs.readdirSync(dir).filter(f => /^hook-(diagnostics|events).*\.log$/.test(f))) { const p = path.join(dir, f), size = fs.statSync(p).size, n = Math.min(size, most), b = Buffer.alloc(n), fd = fs.openSync(p, 'r'); fs.readSync(fd, b, 0, n, size - n); fs.closeSync(fd);
+  for (const f of fs.readdirSync(dir).filter(f => /^(hook-(diagnostics|events).*|engine-draw)\.log$/.test(f))) { const p = path.join(dir, f), size = fs.statSync(p).size, n = Math.min(size, most), b = Buffer.alloc(n), fd = fs.openSync(p, 'r'); fs.readSync(fd, b, 0, n, size - n); fs.closeSync(fd);
     for (const l of b.toString('utf8').split('\n')) { const t = stamp(l); if (t) out.push([t, l]); } }
   return out.sort((a, b) => a[0] - b[0]);
 }
@@ -14,7 +14,7 @@ function read(dir, most = 4 << 20) { // the end of a long log is enough right af
 function clock(rows, line, from, to) {
   const text = line.replace(/\s/g, ''), keys = [0, 1, 2, 3, 4, 6].map(i => text.slice(i, i + 4)).filter((k, i) => k.length === 4 || !i && k.length > 1), out = { cleared: 0, given: 0, drawn: 0, placed: 0 };
   const near = rows.filter(([t]) => t >= from && t <= to).map(([t, l]) => [t, l, l.replace(/[\s　]/g, '')]), key = keys.find(k => near.some(r => r[2].includes(k))); if (!key) return out;
-  const typed = l => /ToMe_DRAWRUN .*(ev=g |typing=| body=\d+ .*pen=\S+ text=.\s*$)/u.test(l); let first = 0; // engines that say so letter by letter
+  const typed = l => /ToMe_DRAWRUN .*(ev=g |typing=| par id=\d+ | body=\d+ .*pen=\S+ text=.\s*$)/u.test(l); let first = 0; // engines that say so letter by letter
   for (const [t, l, flat] of near) { const has = flat.includes(key);
     if (!out.given && /cleared by the game|ev=gone| cleared=/.test(l)) { out.cleared = t; first = 0; } if (!out.placed && !first && typed(l) && t >= out.cleared) first = t;
     if (has && !out.given) out.given = t; if (!out.given) continue;
