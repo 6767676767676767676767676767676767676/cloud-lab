@@ -14,7 +14,7 @@ function read(dir, most = 4 << 20) { // the end of a long log is enough right af
 function clock(rows, line, from, to) {
   const text = line.replace(/\s/g, ''), keys = [0, 1, 2, 3, 4, 6].map(i => text.slice(i, i + 4)).filter((k, i) => k.length === 4 || !i && k.length > 1), out = { cleared: 0, given: 0, drawn: 0, placed: 0 };
   const near = rows.filter(([t]) => t >= from && t <= to).map(([t, l]) => [t, l, l.replace(/[\s　]/g, '')]), key = keys.find(k => near.some(r => r[2].includes(k))); if (!key) return out;
-  const typed = l => /ToMe_DRAWRUN .*(ev=g |typing=)/.test(l); let first = 0; // engines that say so letter by letter
+  const typed = l => /ToMe_DRAWRUN .*(ev=g |typing=| body=\d+ .*pen=\S+ text=.\s*$)/u.test(l); let first = 0; // engines that say so letter by letter
   for (const [t, l, flat] of near) { const has = flat.includes(key);
     if (!out.given && /cleared by the game|ev=gone| cleared=/.test(l)) { out.cleared = t; first = 0; } if (!out.placed && !first && typed(l) && t >= out.cleared) first = t;
     if (has && !out.given) out.given = t; if (!out.given) continue;

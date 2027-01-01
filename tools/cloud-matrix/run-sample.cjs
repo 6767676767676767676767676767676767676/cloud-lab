@@ -407,6 +407,7 @@ async function learningOff(p) { // Alt+H: the game's own picture, then MeguLit's
   const q = await probe(); R.off = { ink: median(await ink('off', p.rects, o)), on: median(await ink('on', p.rects, o)), diff: await desk('diff', 'on', 'off', ...g.client), cls: q.cls, showed: p.ruby > 0 || TRANSLATED(p.cn) }; // without either, the two pictures are meant to be the same
   await desk('key', VK.h, 'alt'); await sleep(1800); await desk('grab', 'again'); R.off.diff = Math.max(R.off.diff, await desk('diff', 'off', 'again', ...g.client)); await shot('learning-on-again', { box: g.client, frame: 'again' }); /* the translation may have come only after the first picture */ const b = await probe(); R.off.back = b.text === p.text;
   if (!R.off.back && !regrown.off && b.text.startsWith(p.text)) { regrown.off = 1; R.off = null; log('the line grew meanwhile: once more on the next one'); }
+  else if (!R.off.back && b.text && (regrown.offNext || 0) < 3) { regrown.offNext = (regrown.offNext || 0) + 1; R.off = null; log('the game went on by itself meanwhile: once more on the next line'); }
 }
 /* The word card goes by its own ×, never by a key: where the game takes Esc as "open the settings", everything after it was judged on that screen */
 async function shutCard() {
@@ -420,7 +421,8 @@ async function clickWord(p) {
   const chars = [...p.text], k = chars.findIndex((c, i) => /[一-龠]/.test(c) && p.rects[i]), i = k < 0 ? 0 : k, g = await game(), o = await origin(), r = p.rects[i]; if (!r) return;
   await front(g); await desk('click', r[0] + o[0] + (r[2] >> 1), r[1] + o[1] + (r[3] >> 1)); let q; for (let t = 0; t < 8; t++) { await sleep(600); q = await probe(); if (q.popup) break; }
   await sleep(1200); await shot('word'); R.word = { at: i, char: chars[i], popup: !!q.popup, sameLine: q.text === p.text };
-  await shutCard(); if (!R.word.sameLine && !regrown.word && q.text.startsWith(p.text)) { regrown.word = 1; R.word = null; log('the line grew meanwhile: once more on the next one'); }
+  await shutCard(); if (!q.popup && (regrown.wordNext || 0) < 3 && !await lineUp(q)) { regrown.wordNext = (regrown.wordNext || 0) + 1; R.word = null; log('the line had left the screen by itself: once more on the next one'); return; }
+  if (!R.word.sameLine && !regrown.word && q.text.startsWith(p.text)) { regrown.word = 1; R.word = null; log('the line grew meanwhile: once more on the next one'); }
 }
 /* The log opened while options are up: out of it again, the line above them and the options both have to be back */
 async function logAtChoice(p) {
