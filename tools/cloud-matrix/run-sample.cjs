@@ -683,7 +683,7 @@ async function backlog(p) {
   };
   const act = async (name, f) => { await desk('grab', 'turn'); log('log press', name, new Date().toISOString()); await f(); await sleep(1100); let w = await where(); if (name !== 'wheel') for (let k = 0; k < 4 && !w; k++) { await sleep(1800); w = await where(); } /* a slow fade, or a line that is typed again */ if (!w && name === 'right' && await differ('nolog', 'after', top) <= Math.max(calmTop * 1.5 + .01, dTop * .15)) w = 'own'; /* the scene is back, the text box is not as it was: another right click would only hide it */ L.way.push(name + (w ? ':' + w : '')); log('log', name, w || 'still open', L.left); return w; };
   let at_ = await where();
-  for (let k = 0; k < 12 && !at_; k++) { at_ = await act('wheel', () => desk('wheel', -1)); if (!at_ && await differ('turn', 'after') < calm * 1.5 + .001) break; } // nothing left to turn
+  let still = 0; for (let k = 0; k < 16 && !at_ && still < 3; k++) { at_ = await act('wheel', () => desk('wheel', -1)); if (!at_) { still = await differ('turn', 'after') < calm * 1.5 + .001 ? still + 1 : 0; if (still) log('log wheel without effect', still); } } // nothing left to turn: three in a row, a busy game drops a single one
   if (!at_) await shot('log-end', { box: g.client, frame: 'after' });
   for (let k = 0; k < 2 && !at_ && page && !MENU; k++) at_ = await act('right', () => at(g, .5, .35, 'right'));
   if (!at_ && page) for (const b of await edgeButtons(g)) { at_ = await act('edge', () => at(g, b[0], b[1])); if (at_) break; }
