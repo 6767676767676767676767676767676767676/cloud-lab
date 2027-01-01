@@ -120,7 +120,7 @@ function step(rects) {
 function check(list, { limits = {}, text = false } = {}) {
   const L = { ...LIMITS, ...limits }, findings = [], checked = Object.fromEntries(RULES.map(r => [r, 0])), delays = [];
   let run = null, game = '', engine = '', engineOf = '', scale = 1, unknown = false; const known = new Map(); // game -> what an earlier run of it had
-  const fresh = (key, at) => ({ key, at, lines: new Map(), gone: [], visible: null, why: '', source: [], seen: [], mode: '', hid: false, first: null, unplaced: 0, page: at, reloaded: 0, skip: 0, count: 0, waiting: [], skipping: false, pieces: 0, back: 0, placed: new Map(), modeAt: 0, text1: '', told: new Set() });
+  const fresh = (key, at) => ({ key, at, lines: new Map(), gone: [], visible: null, why: '', source: [], seen: [], mode: '', hid: false, first: null, unplaced: 0, page: at, reloaded: 0, skip: 0, count: 0, waiting: [], skipping: false, pieces: 0, back: 0, placed: new Map(), modeAt: 0, plain: { at: 0, n: 0 }, text1: '', told: new Set() });
   const after = (r, at) => r.reloaded && at > r.reloaded ? 'reload' : known.get(game)?.runs > 0 ? 'restart' : 'start';
   const add = (rule, mechanism, e, more = {}) => {
     const { said, ...rest } = more;
@@ -150,7 +150,7 @@ function check(list, { limits = {}, text = false } = {}) {
     /* a line of the reader's with none of the engine's, before or after it */
     while (r.waiting.length && e.at - r.waiting[0].at > L.outsideMs) {
       const s = r.waiting.shift(); if (r.count + (known.get(game)?.lines || 0) < L.outsideLines || s.at - r.skip < 0 || r.skipping || r.mode === 'read' || s.at - r.skip < L.burstMs) continue; checked.outside++;
-      if (r.count === s.began && !(r.named && Math.abs(r.named - s.at) < L.outsideMs) && Math.abs(r.back - s.at) > L.outsideMs && !live(r).length && !r.gone.some(l => s.at - l.end < L.settleMs)) add('outside', 'no-line', s, { chars: s.chars, detail: 'the engine set no line in its message window for it' });
+      if (r.count === s.began && !(r.named && Math.abs(r.named - s.at) < L.outsideMs) && Math.abs(r.back - s.at) > L.outsideMs && !live(r).length && !r.gone.some(l => s.at - l.end < L.settleMs) && !(Math.abs(r.plain.at - s.at) < L.outsideMs && r.plain.n >= s.chars)) add('outside', 'no-line', s, { chars: s.chars, detail: 'the engine set no line in its message window for it' });
     }
     switch (e.kind) {
       case 'profile': if (e.game !== '-' && e.game !== game) { const keep = run; if (game && r.hid) { finish(e.at); run = { ...fresh(keep.key, e.at), visible: keep.visible, why: keep.why }; } game = e.game; } unknown = e.unknown; if (e.engine !== 'unknown') engineOf = e.engine; break;
@@ -183,7 +183,7 @@ function check(list, { limits = {}, text = false } = {}) {
         const id = e.engine + ':' + e.line, was = r.lines.get(id); engine = e.engine;
         /* a clear ends the page, every row of it (core/overlay-placement.cjs) */
         if (!e.n) { for (const o of live(r)) { close(r, o, e.at); r.gone.push(o); } r.gone.splice(0, r.gone.length - 12); break; }
-        if (!e.hidden) { if (was && !was.over) { was.hidden = false; was.over = true; } break; }
+        if (!e.hidden) { r.plain = e; /* set, and the game draws it itself: MeguLit came back to a running game and nothing is hidden yet */ if (was && !was.over) { was.hidden = false; was.over = true; } break; }
         if (!r.hid) { r.hid = true; if (!r.first) { r.first = e; if (known.get(game)?.hid) checked.original++; } }
         if (was && !was.over && (e.text.startsWith(was.text) || was.text.startsWith(e.text))) { if (e.text.length > was.text.length) { was.text = e.text; was.grown = e.at; was.rects = e.rects; if (was.shown) was.shown = e.at; } break; }
         if (was && !was.over) { close(r, was, e.at); r.gone.push(was); }
