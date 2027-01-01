@@ -13,7 +13,7 @@ const [id, appArg, outArg] = process.argv.slice(2), APP = path.resolve(appArg), 
 const S = require('./samples.cjs').samples().find(s => s.id === id);
 for (const k of Object.keys(process.env)) if (/^CLOUD_MATRIX_/.test(k)) delete process.env[k]; // nothing started from here inherits them
 fs.mkdirSync(OUT, { recursive: true });
-const started = Date.now(), LIMIT = (S.minutes || 17) * 60000; let clock = started; const left = () => LIMIT - (Date.now() - clock); // the download does not count
+const started = Date.now(), LIMIT = Math.max(S.minutes || 0, 26) * 60000; let clock = started; const left = () => LIMIT - (Date.now() - clock); // the download does not count
 const logFile = fs.createWriteStream(path.join(OUT, 'run.log'));
 const log = (...a) => logFile.write(((Date.now() - started) / 1000).toFixed(1) + ' ' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ') + '\n');
 let now = ''; const say = step => { ruled(); steps.push([step, Date.now()]); now = step; log('##', step); console.log(id, step); };
@@ -264,6 +264,7 @@ async function step(line, page) { // the sample's own way to the dialogue: "c .5
   const [k, a, b] = line.trim().split(/\s+/), g = await game(); log('step', line, await desk('pointer'));
   if (k === 'w') await sleep(a * 1000); else if (!g) return;
   else if (k === 'm') { await front(g); await desk('move', Math.round(g.client[0] + g.client[2] * a), Math.round(g.client[1] + g.client[3] * b)); } else if (k === 'c') await at(g, +a, +b); else if (k === 'r') await at(g, +a || .5, +b || .5, 'right');
+  else if (k === 'k' && a === 'enter' && (await desk('wins')).some(w => inside(w.path) && !w.min && w.cls === '#32770')) await dialogs(); // Windows' own question box: the key has to reach it, not the window behind it
   else if (k === 'k') { await front(g); await desk('key', VK[a]); } else if (k === 'h') { await front(g); await desk('hold', VK[a], b * 1000); }
   if (k !== 'w') { await sleep(1200); log('pointer', await desk('pointer')); }
   const at_ = page && await game(); await shot(page || 'step-' + k, at_ ? { box: at_.client, max: 1280 } : { max: 800 }); // page: one of the game's own (save, load, menu), looked at afterwards for MeguLit's letters on it
@@ -341,7 +342,7 @@ async function loadCold() {
   if (!kept || !S.load) return; say('load after the restart');
   if (S.coldSteps) { if (!await stopGame()) return unjudged('load after the restart'); await call('launch_prepare', { id: R.gameId, mode: 'learn' }); await call('launch', { id: R.gameId, mode: 'learn' }); let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } if (!g) return unjudged('load after the restart'); await sleep(3000); for (const s of S.coldSteps) await step(s); }
   const ahead = (await probe()).text; begun = 'cold'; for (const s of S.coldLoad || S.load) { if (s[0] === '!' && onSaved(kept, (await probe()).text)) continue; await step(s.replace('!', ''), 'page-cold-load'); }
-  let p = await readBack(probe, kept, 8000, sleep); if (!onSaved(kept, p.text)) { await dialogs(); await desk('key', VK.enter); p = await readBack(probe, kept, 6000, sleep); }
+  let p = await readBack(probe, kept, 5000, sleep); for (let i = 0; i < 3 && !onSaved(kept, p.text) && !earlier(p, ahead); i++) { await dialogs(); if (i === 1) await desk('key', VK.enter); p = await readBack(probe, kept, 5000, sleep); }
   await shot('cold-load', { max: 1280 }); log('cold load', { kept, now: p.text }); if (!onSaved(kept, p.text) && !earlier(p, ahead)) return unjudged('load after the restart'); await firstLine(p);
   for (let i = 0; i < 2 && !R.firsts.cold?.some(l => l.good); i++) { const was = p.text; if (isChoice(p)) break; await advance(p); p = await nextLine(was, 3500); if (p.text && p.text !== was) await firstLine(p); }
 }
