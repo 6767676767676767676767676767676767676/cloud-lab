@@ -59,7 +59,9 @@ const MENU = /Ren'Py|Unity/.test(S.engine); // a right click opens the save menu
 
 /* ---- MeguLit ---- */
 const [PROBE, STEADY, MARKS] = ['probe.js', 'steady.js', 'turn-marks.js'].map(f => fs.readFileSync(path.join(__dirname, 'guest', f), 'utf8'));
-async function probe() { try { const v = await cdp('/reader/', PROBE, 8000); const p = JSON.parse(v); if (Array.isArray(p.rects)) return p; } catch { } return { text: '', rects: [], extras: [], options: [], over: [], own: [], shut: [], cls: 'NO READER', popup: false }; }
+/* A game may come back to the start of the page it was saved on, or to the line before: a line of this story met before the load, and not the one that stood there when it was asked for, is the game's answer too */
+const met = new Set(), earlier = (p, ahead) => p.up && body(p) && p.text !== ahead && met.has(p.text);
+async function probe() { try { const v = await cdp('/reader/', PROBE, 8000); const p = JSON.parse(v); if (Array.isArray(p.rects)) { if (!/load|cold/.test(begun) && p.up && body(p)) met.add(p.text); return p; } } catch { } return { text: '', rects: [], extras: [], options: [], over: [], own: [], shut: [], cls: 'NO READER', popup: false }; }
 /* MeguLit's own texts on top of each other: seen twice, so that a line just coming or going does not count */
 async function overlaps(where) {
   if (!(await probe()).over.length) return; await sleep(700); const o = (await probe()).over; if (!o.length || (R.over ||= []).length > 5) return;
@@ -338,9 +340,9 @@ let kept = '';
 async function loadCold() {
   if (!kept || !S.load) return; say('load after the restart');
   if (S.coldSteps) { if (!await stopGame()) return unjudged('load after the restart'); await call('launch_prepare', { id: R.gameId, mode: 'learn' }); await call('launch', { id: R.gameId, mode: 'learn' }); let g = null; for (let t = 0; t < 40 && !g; t++) { await sleep(1500); await dialogs(); g = await game(); } if (!g) return unjudged('load after the restart'); await sleep(3000); for (const s of S.coldSteps) await step(s); }
-  begun = 'cold'; for (const s of S.coldLoad || S.load) { if (s[0] === '!' && onSaved(kept, (await probe()).text)) continue; await step(s.replace('!', ''), 'page-cold-load'); }
+  const ahead = (await probe()).text; begun = 'cold'; for (const s of S.coldLoad || S.load) { if (s[0] === '!' && onSaved(kept, (await probe()).text)) continue; await step(s.replace('!', ''), 'page-cold-load'); }
   let p = await readBack(probe, kept, 8000, sleep); if (!onSaved(kept, p.text)) { await dialogs(); await desk('key', VK.enter); p = await readBack(probe, kept, 6000, sleep); }
-  await shot('cold-load', { max: 1280 }); log('cold load', { kept, now: p.text }); if (!onSaved(kept, p.text)) return unjudged('load after the restart'); await firstLine(p);
+  await shot('cold-load', { max: 1280 }); log('cold load', { kept, now: p.text }); if (!onSaved(kept, p.text) && !earlier(p, ahead)) return unjudged('load after the restart'); await firstLine(p);
   for (let i = 0; i < 2 && !R.firsts.cold?.some(l => l.good); i++) { const was = p.text; if (isChoice(p)) break; await advance(p); p = await nextLine(was, 3500); if (p.text && p.text !== was) await firstLine(p); }
 }
 async function loadAgain(p) {
@@ -350,12 +352,12 @@ async function loadAgain(p) {
   if (S.saveAt) for (let i = 0; i < 40 && !p.text.includes(S.saveAt); i++) { const was = p.text; if (isChoice(p)) await choice(p); else await advance(p); p = await nextLine(was, 3500); } // one line in particular, wherever the story has it
   p = await settle('', 2500); let saved = p.text; if (!body(p)) return unjudged('load'); const look = async name => { const g = await game(); await readerVisible(false); await sleep(350); await desk('grab', name); await readerVisible(true); return g; }; await look('saved'); for (const s of S.save || []) await step(s, 'page-save'); { const q = await probe(); if (q.up && body(q) && q.text !== saved) { log('saved a line later', q.text); saved = q.text; p = q; await look('saved'); } } // the press on the save button turned the page too
   for (let i = 0, on = 0; i < 6 && on < 2; i++) { const was = p.text || saved; await advance(p); p = await nextLine(was, 3500); if (p.text && p.text !== was) on++; } /* a press may only close the game's note that it saved, and a new scene takes its time */ if (p.text === saved || !p.text) return unjudged('load');
-  await look('ahead'); begun = 'load'; const there = () => onSaved(saved, p.text), back = async () => { for (const until = Date.now() + 6000; !there() && Date.now() < until;) { await sleep(400); p = await probe(); } }; for (const s of S.load) { if (s[0] === '!') { p = await probe(); if (there()) continue; } /* another way, for when the one before did nothing */ await step(s.replace('!', ''), 'page-load'); } p = await probe(); await back();
+  await look('ahead'); const ahead = p.text; begun = 'load'; const there = () => onSaved(saved, p.text), back = async () => { for (const until = Date.now() + 6000; !there() && Date.now() < until;) { await sleep(400); p = await probe(); } }; for (const s of S.load) { if (s[0] === '!') { p = await probe(); if (there()) continue; } /* another way, for when the one before did nothing */ await step(s.replace('!', ''), 'page-load'); } p = await probe(); await back();
   /* the game's own picture says whether the saved line is back, whatever MeguLit makes of it */
   const reached = async () => { const g = await look('back'); if (!g) return false; const a = await desk('diff', 'back', 'saved', ...g.client), b = await desk('diff', 'back', 'ahead', ...g.client); log('load picture', { saved: a, ahead: b }); return a < .06 && a < b * .7; };
   let got = there() || await reached(); if (!got) { /* perhaps it asks first */ await shot('load-asks', { max: 1280 }); await dialogs(); await back(); got = there() || await reached(); } if (!got) { await front(await game()); await desk('key', VK.enter); await back(); got = there() || await reached(); }
   if (got && !there()) { const from = Date.now(); p = await readBack(probe, saved, 6000, sleep); if (there()) log('load', 'the saved line came', Date.now() - from, 'ms after the picture'); } /* the reader as it is now, not as it was before the picture was looked at */
-  log('load', { saved, now: p.text, got }); let unread = false; if (got) kept = saved; if (there()) await firstLine(p); else { unread = true; await shot(got ? 'load-unread' : 'load-lost', { max: 1280 }); if (!got) return unjudged('load'); ((R.firsts ||= {}).load ||= []).push({ text: saved.slice(0, 40), good: false, unread: true }); }
+  log('load', { saved, now: p.text, got }); let unread = false; if (got) kept = there() || !earlier(p, ahead) ? saved : p.text; if (there() || got && earlier(p, ahead)) await firstLine(p); else { unread = true; await shot(got ? 'load-unread' : 'load-lost', { max: 1280 }); if (!got) return unjudged('load'); ((R.firsts ||= {}).load ||= []).push({ text: saved.slice(0, 40), good: false, unread: true }); }
   for (let i = 0; i < 4 && !R.firsts.load?.some(l => l.good) && (unread || !judgeable(R.firsts.load).length); i++) { const was = p.text; if (isChoice(p)) await choice(p); else await advance(p); p = await nextLine(was, 3500); if (p.text && p.text !== was) await firstLine(p); } /* a first line that told nothing: the next ones */
 }
 /* A game that opens on its first line, or was left on one: untouched for ten seconds, that line has to be MeguLit's */

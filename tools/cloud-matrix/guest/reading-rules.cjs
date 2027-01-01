@@ -201,6 +201,7 @@ function check(list, { limits = {}, text = false } = {}) {
         const near = r.gone.filter(l => e.at - l.end < L.clearedMs && l.end > now.at), on = bare([...page, ...near].map(l => l.text).join('')), extra = left(said, on);
         checked.joined++; checked.outside++;
         if (Math.abs(r.pieces - (r.source.at(-1)?.at || 0)) < 50) break; // put together on purpose: one sentence the game drew in pieces
+        if (e.at - now.grown < L.blankMs && r.gone.some(l => bare(l.text) === said)) break; // the page's note on the line before, written late
         if (extra.length >= L.extraChars && extra.length >= said.length * L.extraShare && !r.told.has(said)) {
           r.told.add(said); const before = r.gone.find(l => bare(l.text).length >= 2 && !near.includes(l) && said.includes(bare(l.text))), has = said.length - extra.length >= Math.min(4, on.length);
           add(has ? 'joined' : 'outside', 'stream', { ...e, engine: now.engine }, { line: now.line, chars: said.length, detail: `${extra.length} of ${said.length} letters are not in the message window` + (before ? ', they are the line before' : ''), said: e.text });
