@@ -794,6 +794,7 @@ function finish() {
     say('download'); const file = fetchSample(); if (process.env.CLOUD_TURNS === 'fetch') return finish(); // only to be kept for later runs
     say('unpack'); runtimes(); let setup = file; if (S.wizard === true) { setup = path.join(GAMES, 'setup.exe'); fs.mkdirSync(GAMES, { recursive: true }); fs.renameSync(file, setup); } else { exe = unpack(file); fs.rmSync(file, { force: true }); }
     if (S.wizard) { say('setup'); exe = await wizard(setup); } softwareDrawing(exe);
+    if (process.env.CLOUD_TURNS === 'script') { require('./script.cjs')(path.dirname(exe), OUT, log); return finish(); }
     clock = Date.now(); arm(LIMIT);
     const many = /^opens-(\d+)(-bare)?$/.exec(process.env.CLOUD_TURNS || ''); if (many) arm(50 * 60000);
     if (many?.[2]) { const [run, args] = S.locale !== false && x86(exe) ? localeHelper() : [exe, null]; await opens(exe, +many[1], async () => { cp.spawn(run, args ? [...args, exe] : [], { cwd: path.dirname(exe), stdio: 'ignore', detached: true }).on('error', e => log('open', e.message)).unref(); }); return finish(); }
