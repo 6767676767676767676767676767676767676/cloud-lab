@@ -89,6 +89,10 @@ static class Desk {
   }
   [DllImport("user32.dll")] static extern bool GetClipCursor(out RECT r);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+  // S62 puts the pointer back where it was after a jump (SetCursorPos) and lets go of it once the mouse itself moves, as under a hand
+  static void Glide(int x, int y) {
+    for (int k = 24; k > 0; k--) { POINT q; GetCursorPos(out q); var i = new INPUT(); i.u.m.dx = (int)Math.Round((x - q.X) / (double)k); i.u.m.dy = (int)Math.Round((y - q.Y) / (double)k); i.u.m.flags = 1; SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT))); Thread.Sleep(16); }
+  }
   static void Mouse(uint flags, uint data) { var i = new INPUT(); i.u.m.flags = flags; i.u.m.data = data; SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT))); }
   static void Key(int vk, bool up) { var i = new INPUT { type = 1 }; i.u.k.vk = (ushort)vk; i.u.k.scan = (ushort)MapVirtualKey((uint)vk, 0); i.u.k.flags = (uint)((up ? 2 : 0) | (vk >= 0x21 && vk <= 0x2E ? 1 : 0)); SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT))); }
   static Bitmap Screen() { int w = GetSystemMetrics(0), h = GetSystemMetrics(1); var b = new Bitmap(w, h, PixelFormat.Format24bppRgb); using (var g = Graphics.FromImage(b)) g.CopyFromScreen(0, 0, 0, 0, b.Size); return b; }
@@ -147,7 +151,7 @@ static class Desk {
       case "wins": return Wins();
       case "front": { var w = new IntPtr(long.Parse(a[1])); var t = new Thread(() => Front(w)) { IsBackground = true }; t.Start(); t.Join(4000); } // a game that is not answering would hold this thread for good
         Thread.Sleep(120); return GetForegroundWindow().ToInt64();
-      case "click": { bool right = a.Length > 3 && a[3] == "right"; SetCursorPos(n(1), n(2)); Thread.Sleep(120); Mouse(right ? 8u : 2u, 0); Thread.Sleep(a.Length > 4 ? n(4) : 70); Mouse(right ? 16u : 4u, 0); return true; }
+      case "click": { bool right = a.Length > 3 && a[3] == "right"; SetCursorPos(n(1), n(2)); Thread.Sleep(120); POINT q; GetCursorPos(out q); if (Math.Abs(q.X - n(1)) + Math.Abs(q.Y - n(2)) > 4) Glide(n(1), n(2)); Mouse(right ? 8u : 2u, 0); Thread.Sleep(a.Length > 4 ? n(4) : 70); Mouse(right ? 16u : 4u, 0); return true; }
       case "move": return SetCursorPos(n(1), n(2));
       case "pointer": { RECT c; POINT q; GetClipCursor(out c); GetCursorPos(out q); return new[] { q.X, q.Y, c.L, c.T, c.R, c.B }; }
       case "wheel": Mouse(0x800, unchecked((uint)(n(1) * 120))); return true;
