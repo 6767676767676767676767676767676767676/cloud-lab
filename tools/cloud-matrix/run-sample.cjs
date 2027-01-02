@@ -496,7 +496,7 @@ async function pictures(set, o, times) { // what the screen showed, as frames; l
 }
 async function turn(p, go) {
   const g = await game(), w = (await desk('wins')).find(x => x.title === 'MeguLit tools'), o = w ? w.client : [0, 0, 0, 0], was = (await PAGE.take()).pop()?.g || []; let on = false; try { on = !!g && await watch(g, was, o, w ? w.hwnd : 0); } catch (e) { log('watch', e.message); }
-  await marks(); await PAGE.take('early'); if (on) await sleep(150); const q = await go(); if (!on) return q;
+  await marks(); await PAGE.take('early'); let traced = null; turn.n = (turn.n || 0) + 1; if (on && turn.n >= 2 && turn.n <= 5) try { traced = await require('./guest/trace.cjs').start(); } catch (e) { log('trace', e.message); } if (on) await sleep(150); const q = await go(); if (traced) { await sleep(700); try { log('trace', turn.n, JSON.stringify(await traced(path.join(OUT, 'trace-' + turn.n + '.json.gz')))); } catch (e) { log('trace', e.message); } } if (!on) return q;
   try {
     const { times, windows } = await desk('watched'), end = times[times.length - 1], states = (await PAGE.take()).filter(s => s.t <= end), early = (await PAGE.take('early')).filter(s => s.t <= end), now = states[states.length - 1]?.g || []; if (times.length < 2 || !now.length) return q;
     const set = turnOf.plan(was, now), steps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b), step = steps[steps.length >> 1], fast = step <= 17.5 && steps[Math.floor(steps.length * .9)] <= 25;
