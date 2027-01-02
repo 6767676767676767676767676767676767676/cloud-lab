@@ -11,6 +11,7 @@ const { cdp, svc } = require('./guest/mrig.cjs');
 const installshield = require('./installshield.cjs');
 const [id, appArg, outArg] = process.argv.slice(2), APP = path.resolve(appArg), OUT = path.resolve(outArg), GAMES = path.resolve(APP, '..', 'games', id);
 const S = require('./samples.cjs').samples().find(s => s.id === id);
+S.marks = true; // this branch only: what the page did during every turn
 for (const k of Object.keys(process.env)) if (/^CLOUD_MATRIX_/.test(k)) delete process.env[k]; // nothing started from here inherits them
 fs.mkdirSync(OUT, { recursive: true });
 const started = Date.now(), LIMIT = Math.max(S.minutes || 0, 26) * 60000; let clock = started; const left = () => LIMIT - (Date.now() - clock); // the download does not count
