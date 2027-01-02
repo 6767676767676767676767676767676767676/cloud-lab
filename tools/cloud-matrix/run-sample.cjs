@@ -100,13 +100,13 @@ function freePoint(g, p, o) {
   return (missed && inner.length ? inner[missed % inner.length] : all[0]) || spare[missed % spare.length] || [.5, .35]; // where the last click did nothing, a player tries somewhere else
 }
 /* RPG Maker: between two talks somebody has to walk. Straight on until something is in the way, speak to it, then another way */
-const WALK = /RPG/.test(S.engine); let way = 'down';
+const WALK = /RPG/.test(S.engine); let way = 'down', sameToo = false; // sameToo: after a load the same person may say the same sentence again
 let pressTurn = 0, chosen = false; // the same thing is still in front: walk away from it first, or it asks again for ever
 async function roam(prev) {
-  const turn = () => { way = ['up', 'down', 'left', 'right'].filter(d => d !== way)[Math.floor(Math.random() * 3)]; }; let p = await probe(), blocked = false; log('walk'); if (chosen) { chosen = false; const g = await game(); if (g) { await front(g); for (let k = 0; k < 4; k++) { turn(); await desk('hold', VK[way], 900); await sleep(150); } } }
+  const turn = () => { way = ['up', 'down', 'left', 'right'].filter(d => d !== way)[Math.floor(Math.random() * 3)]; }; let p = await probe(), blocked = false; log('walk'); const gone = sameToo && !p.up; if (chosen) { chosen = false; const g = await game(); if (g) { await front(g); for (let k = 0; k < 4; k++) { turn(); await desk('hold', VK[way], 900); await sleep(150); } } }
   for (let k = 0; k < 45 && left() > 3 * 60000; k++) {
     const g = await game(); if (!g) return p; await shutOwn(); await front(g); await desk('key', VK.enter); await sleep(900); p = await probe();
-    if (isChoice(p) || body(p) && p.text !== prev) return settle(prev, 2500); if (blocked || Math.random() < .2) turn();
+    if (isChoice(p) || body(p) && (p.text !== prev || gone && p.up)) return settle(prev, 2500); if (blocked || Math.random() < .2) turn();
     await desk('grab', 'w0'); await desk('hold', VK[way], 700); await sleep(150); await desk('grab', 'w1'); blocked = await desk('diff', 'w0', 'w1', ...g.client) < .005; if (k % 15 === 14) await shot('walk', { box: g.client, max: 800, frame: 'w1' });
   }
   R.lost = true; return p;
@@ -193,7 +193,7 @@ function unpack(file) {
     const f = path.join(GAMES, w.path); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, w.base64 ? Buffer.from(w.base64, 'base64') : w.text);
   }
   if (S.files || S.copy) files = walk(GAMES);
-  fs.writeFileSync(path.join(OUT, 'files.txt'), files.map(x => x.size + '\t' + path.relative(GAMES, x.f)).join('\n'));
+  fs.writeFileSync(path.join(OUT, 'files.txt'), files.map(x => x.size + '\t' + path.relative(GAMES, x.f)).join('\n')); listed(GAMES, 'files-games.txt');
   const x = S.exe ? find(files, S.exe) : files.filter(x => /\.exe$/i.test(x.f) && !/unins|setup|install|config|conf\.|設定|update|crash|notification_helper|redist|patch|readme|dxweb|python|pythonw|zsync|oggdec|elevate|launcher|^Light(?:Tests|Editor)\.|^start\.exe|startmenu|tests?\.exe/i.test(path.basename(x.f)) && x.size > 4096 && !/__MACOSX/.test(x.f)).sort((a, b) => a.depth - b.depth || b.size - a.size)[0];
   if (!x) throw new Stop('no-program'); log('program', path.relative(GAMES, x.f)); return x.f;
 }
@@ -203,6 +203,14 @@ function softwareDrawing(exe) {
   const d = path.dirname(exe), f = path.join(d, 'package.json'), has = p => fs.existsSync(path.join(d, p)); if (!has('nw.dll') || !has('package.json')) return;
   const args = has('vk_swiftshader.dll') ? '--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist' : has('swiftshader') ? '--use-gl=swiftshader --ignore-gpu-blacklist --ignore-gpu-blocklist' : ''; if (!args) return log('no software renderer in the package');
   const j = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); j['chromium-args'] = `${j['chromium-args'] || ''} ${args}`.trim(); fs.writeFileSync(f, JSON.stringify(j, null, 2)); log('software drawing', j['chromium-args']);
+}
+/* what a game's folder holds, and how its script archives begin: says why no script was read */
+function listed(dir, name) {
+  try {
+    const all = walk(dir); fs.writeFileSync(path.join(OUT, name), all.map(x => x.size + '\t' + path.relative(dir, x.f)).join('\n'));
+    const heads = all.filter(x => x.size && /\.rpa$|^seen\.txt$|^gameexe\.ini$|^data\d*\.dat$/i.test(path.basename(x.f))).slice(0, 12).map(x => { const fd = fs.openSync(x.f, 'r'), b = Buffer.alloc(64), n = fs.readSync(fd, b, 0, 64, 0); fs.closeSync(fd); return path.relative(dir, x.f) + '\t' + b.subarray(0, n).toString('hex'); });
+    fs.writeFileSync(path.join(OUT, name.replace('files', 'heads')), heads.join('\n'));
+  } catch (e) { log('list', String(e.message)); }
 }
 /* An official runtime the work asks for (RPG Maker's RTP), installed with its own silent switches */
 function runtimes() {
@@ -237,7 +245,7 @@ async function wizard(file) {
     if (S.wizardSteps && i % 4 === 3 && !w.some(x => x.cls === '#32770') && ['C:\\', 'D:\\'].some(d => look(d, 5))) break; // back at a menu that stays open, the game is there
     if (++k % 3 === 2) await desk('key', VK.enter); else if (k % 9 === 0) { scans = 0; await pressButton(g); }
   }
-  const x = ['C:\\', 'D:\\'].map(d => look(d, 5)).find(Boolean); log('installed', x || 'nothing'); if (!x) throw new Stop('unpack', 'setup'); roots.push(path.dirname(x));
+  const x = ['C:\\', 'D:\\'].map(d => look(d, 5)).find(Boolean); log('installed', x || 'nothing'); if (!x) throw new Stop('unpack', 'setup'); roots.push(path.dirname(x)); listed(path.dirname(x), 'files-installed.txt');
   // some engines run once at a time and their setup program counts: it goes before the game starts
   cp.spawnSync('powershell', ['-NoProfile', '-Command', `Get-Process | Where-Object { $_.Path -and ($_.Path.StartsWith($env:SETUP_AT, 'OrdinalIgnoreCase') -or $env:SETUP_IS.Split('|') -contains $_.Path) } | Stop-Process -Force`], { env: { ...process.env, SETUP_AT: cwd + path.sep, SETUP_IS: [...ran].join('|') } }); return x;
 }
@@ -332,9 +340,9 @@ async function again(exe, begin) {
 /* Saves here, goes on two lines and loads: the saved line has to be MeguLit's at once. Where it never came to MeguLit it counts as a line missed, and the ones after it are looked at */
 /* RPG Maker saves on the map only: on to the end of the talk, save there, back to the title, load, and the first talk after it */
 async function loadMap(p) {
-  let empty = 0; for (let i = 0; i < 90 && empty < 2 && left() > 6 * 60000; i++) { const was = p.text; if (isChoice(p)) await choice(p); else await advance(p); p = await settle(was, 2500); const up = body(p) && p.text !== was && await lineUp(p); empty = up ? 0 : empty + 1; }
+  let empty = 0; for (let i = 0; i < 90 && empty < 2 && left() > 6 * 60000; i++) { const was = p.text; if (isChoice(p)) { await choice(p); chosen = true; } else if (!empty) await advance(p); /* Enter with nothing on the screen speaks to the same thing again, for ever (S08) */ p = await settle(was, 2500); const up = isChoice(p) || body(p) && p.up && await lineUp(p); empty = up ? 0 : empty + 1; }
   if (empty < 2) { log('load', 'the talk never ended'); return unjudged('load'); }
-  for (const s of S.loadMap) await step(s, 'page-load'); begun = 'load'; for (let i = 0; i < 4 && !R.lost && !R.firsts?.load?.some(l => l.good); i++) { const was = p.text; if (i) await advance(p); p = await nextLine(was, 5000); if (body(p) && p.text !== was) await firstLine(p); }
+  for (const s of S.loadMap) await step(s, 'page-load'); begun = 'load'; sameToo = true; p = await probe(); for (let i = 0; i < 4 && left() > 6 * 60000 && !R.firsts?.load?.some(l => l.good); i++) { const was = p.text, up = p.up; R.lost = false; if (i && p.up) await advance(p); p = await nextLine(was, 5000); if (isChoice(p)) { await choice(p); chosen = true; continue; } if (body(p) && (p.text !== was || p.up && !up)) await firstLine(p); } sameToo = false;
   R.lost = false; if (!R.firsts?.load?.length) unjudged('load');
 }
 /* The save of this run, loaded in a program started anew: from the title where the sample says how, otherwise from the story just begun */
@@ -399,7 +407,8 @@ async function reachText() {
 }
 const TRANSLATED = s => !!s && !/翻译暂不可用|暂时无法翻译|翻译中/.test(s);
 async function inspect(i, prev, again = 0) {
-  const p = await settle(prev), at = Date.now(), g = await game(), o = await origin(), L = { i, text: p.text, n: p.rects.length, cls: p.cls }; R.lines.push(L); read.add(p.text);
+  let p = await settle(prev); for (let t = 0; t < 3 && p.cls === 'NO READER'; t++) { log('the page did not answer, asked again'); await sleep(1500); p = await settle(prev); } /* S29, S40: the line stood there with its readings */
+  const at = Date.now(), g = await game(), o = await origin(), L = { i, text: p.text, n: p.rects.length, cls: p.cls }; R.lines.push(L); read.add(p.text);
   if (!g) throw new Stop('game-exited');
   if (!p.text) { L.bad = 'no line'; await shot(`line${i}-none`, { box: g.client }); return p; }
   await desk('move', g.client[0] + g.client[2] - 6, g.client[1] + 6); await sleep(250);
@@ -840,11 +849,11 @@ function finish() {
     if (process.env.CLOUD_TURNS === 'coldsave') { await coldSave(p, exe); return finish(); }
     if (process.env.CLOUD_TURNS === 'alone') { say('both'); await sideBySide(p, exe); return finish(); }
     if (S.loadFirst && S.load) try { say('load'); const b = begun; await loadAgain(p); begun = b; p = await probe(); } catch (e) { log('load', e.code || e.message); unjudged('load'); p = await probe(); } // options or a fight come soon: saved on the first lines
-    say('lines'); let prev = '', back = 0; const met = new Map();
+    say('lines'); let prev = '', back = 0, idle = 0; const met = new Map();
     const round = () => { if (p.text === prev) return false; const n = (met.get(p.text) || 0) + 1; met.set(p.text, n); return p.text && n > 2 && met.size < 5; }; // the same few sentences again and again: a settings screen's sample text, not the story
     const leaveSettings = async () => { why('settings-screen', p.text.slice(0, 30)); if (back++ > 1) throw new Stop('settings-stuck'); await shot('settings'); R.lines.length = 0; met.clear(); const g = await game(); if (MENU) { await front(g); await desk('key', VK.esc); } else await at(g, .5, .5, 'right'); await sleep(2500); p = await reachText(); prev = ''; };
     for (let i = 0; i < 8 && left() > 4 * 60000; i++) {
-      if (isChoice(p)) await choice(p); if (WALK) p = await nextLine(prev, 5000); if (R.lost) break; if (WALK && isChoice(p)) await choice(p); p = await inspect(i, prev); save();
+      if (isChoice(p)) await choice(p); if (WALK) p = await nextLine(prev, 5000); if (R.lost) break; if (WALK && isChoice(p)) await choice(p); if (WALK && !body(await probe()) && idle++ < 10) { i--; continue; } /* options, or the walk goes on: no line that was lost */ p = await inspect(i, prev); save();
       if (i >= 2 && !R.off && p.text && !/dialog-hidden/.test(p.cls)) await learningOff(p); /* a title card has no line to give back */ if (i >= 3 && !R.word && p.text) { await clickWord(p); p = await probe(); }
       if (!WALK && round()) { await leaveSettings(); i = -1; continue; }
       prev = p.text; await advance(p); await sleep(900);
