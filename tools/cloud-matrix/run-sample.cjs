@@ -192,7 +192,7 @@ function unpack(file) {
     const f = path.join(GAMES, w.path); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, w.base64 ? Buffer.from(w.base64, 'base64') : w.text);
   }
   if (S.files || S.copy) files = walk(GAMES);
-  fs.writeFileSync(path.join(OUT, 'files.txt'), files.map(x => x.size + '\t' + path.relative(GAMES, x.f)).join('\n'));
+  fs.writeFileSync(path.join(OUT, 'files.txt'), files.map(x => x.size + '\t' + path.relative(GAMES, x.f)).join('\n')); listed(GAMES, 'files-games.txt');
   const x = S.exe ? find(files, S.exe) : files.filter(x => /\.exe$/i.test(x.f) && !/unins|setup|install|config|conf\.|設定|update|crash|notification_helper|redist|patch|readme|dxweb|python|pythonw|zsync|oggdec|elevate|launcher|^Light(?:Tests|Editor)\.|^start\.exe|startmenu|tests?\.exe/i.test(path.basename(x.f)) && x.size > 4096 && !/__MACOSX/.test(x.f)).sort((a, b) => a.depth - b.depth || b.size - a.size)[0];
   if (!x) throw new Stop('no-program'); log('program', path.relative(GAMES, x.f)); return x.f;
 }
@@ -202,6 +202,14 @@ function softwareDrawing(exe) {
   const d = path.dirname(exe), f = path.join(d, 'package.json'), has = p => fs.existsSync(path.join(d, p)); if (!has('nw.dll') || !has('package.json')) return;
   const args = has('vk_swiftshader.dll') ? '--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist' : has('swiftshader') ? '--use-gl=swiftshader --ignore-gpu-blacklist --ignore-gpu-blocklist' : ''; if (!args) return log('no software renderer in the package');
   const j = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); j['chromium-args'] = `${j['chromium-args'] || ''} ${args}`.trim(); fs.writeFileSync(f, JSON.stringify(j, null, 2)); log('software drawing', j['chromium-args']);
+}
+/* what a game's folder holds, and how its script archives begin: says why no script was read */
+function listed(dir, name) {
+  try {
+    const all = walk(dir); fs.writeFileSync(path.join(OUT, name), all.map(x => x.size + '\t' + path.relative(dir, x.f)).join('\n'));
+    const heads = all.filter(x => x.size && /\.rpa$|^seen\.txt$|^gameexe\.ini$|^data\d*\.dat$/i.test(path.basename(x.f))).slice(0, 12).map(x => { const fd = fs.openSync(x.f, 'r'), b = Buffer.alloc(64), n = fs.readSync(fd, b, 0, 64, 0); fs.closeSync(fd); return path.relative(dir, x.f) + '\t' + b.subarray(0, n).toString('hex'); });
+    fs.writeFileSync(path.join(OUT, name.replace('files', 'heads')), heads.join('\n'));
+  } catch (e) { log('list', String(e.message)); }
 }
 /* An official runtime the work asks for (RPG Maker's RTP), installed with its own silent switches */
 function runtimes() {
@@ -236,7 +244,7 @@ async function wizard(file) {
     if (S.wizardSteps && i % 4 === 3 && !w.some(x => x.cls === '#32770') && ['C:\\', 'D:\\'].some(d => look(d, 5))) break; // back at a menu that stays open, the game is there
     if (++k % 3 === 2) await desk('key', VK.enter); else if (k % 9 === 0) { scans = 0; await pressButton(g); }
   }
-  const x = ['C:\\', 'D:\\'].map(d => look(d, 5)).find(Boolean); log('installed', x || 'nothing'); if (!x) throw new Stop('unpack', 'setup'); roots.push(path.dirname(x));
+  const x = ['C:\\', 'D:\\'].map(d => look(d, 5)).find(Boolean); log('installed', x || 'nothing'); if (!x) throw new Stop('unpack', 'setup'); roots.push(path.dirname(x)); listed(path.dirname(x), 'files-installed.txt');
   // some engines run once at a time and their setup program counts: it goes before the game starts
   cp.spawnSync('powershell', ['-NoProfile', '-Command', `Get-Process | Where-Object { $_.Path -and ($_.Path.StartsWith($env:SETUP_AT, 'OrdinalIgnoreCase') -or $env:SETUP_IS.Split('|') -contains $_.Path) } | Stop-Process -Force`], { env: { ...process.env, SETUP_AT: cwd + path.sep, SETUP_IS: [...ran].join('|') } }); return x;
 }
