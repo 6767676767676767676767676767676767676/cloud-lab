@@ -57,8 +57,9 @@ jobs:
           else
             echo cargo=true >> "$GITHUB_OUTPUT"
           fi
-          # engine/ (megulit-engine) also compiles in the cx key tables of services/original-engines.
-          if true && git diff --quiet HEAD^1 HEAD -- engine services/original-engines/cx-schemes.json services/original-engines/cx-hx-schemes.json .github/workflows/ci.yml; then
+          # engine/ (megulit-engine) also compiles in the cx key tables of services/original-engines, and its runtime tests go
+          # through the services, the hook and the profiles: a change to those alone turned main red (#2956).
+          if true && git diff --quiet HEAD^1 HEAD -- engine services core/hook-native.cjs core/profiles validation/helpers .github/workflows/ci.yml; then
             echo engine=false >> "$GITHUB_OUTPUT"
           else
             echo engine=true >> "$GITHUB_OUTPUT"
@@ -70,7 +71,7 @@ jobs:
 
       # Free accounts run 20 jobs at a time, and eight full shards per pull request kept the queue over an hour long. A
       # pull request runs only the tests its change reaches (tools/changed-tests.cjs, which selects the whole suite when the
-      # change is on shared ground), one shard per 12 recorded minutes; none when it reaches no test. Pushes to main, tags
+      # change is on shared ground), one shard per 8 recorded minutes; none when it reaches no test. Pushes to main, tags
       # and manual runs run the whole suite in tools/test-shards.cjs FULL_SHARDS shards.
       - name: Which tests this change runs
         id: tests
@@ -148,6 +149,7 @@ jobs:
           & $csc /nologo /target:exe /optimize+ /platform:x86 /out:native\HookInjector32.exe native\HookInjector.cs native\HookTarget.cs; if ($LASTEXITCODE) { throw 'HookInjector32' }
           & $csc /nologo /target:exe /optimize+ /platform:x64 /out:native\HookInjector64.exe native\HookInjector.cs native\HookTarget.cs; if ($LASTEXITCODE) { throw 'HookInjector64' }
           & $csc /nologo /target:exe /optimize+ /reference:System.Security.dll /out:native\KeyVault.exe native\KeyVault.cs; if ($LASTEXITCODE) { throw 'KeyVault' }
+          & $csc /nologo /target:exe /optimize+ /platform:x64 /out:native\JobRun.exe native\JobRun.cs; if ($LASTEXITCODE) { throw 'JobRun' }
 
       - name: Native DLLs from native/native-builds.json (MSVC) with self-tests and staleness check
         if: steps.cache.outputs.cache-hit != 'true'
@@ -267,8 +269,9 @@ jobs:
     if: needs.syntax.outputs.shards != '[]'
     runs-on: windows-latest
     env: { MAIN: "${{ needs.commits.outputs.main }}", HEAD: "${{ needs.commits.outputs.head }}" }
-    # Shards of about 12 minutes each (tools/test-shards.cjs --report 9). Four shards took 20-29 minutes and one was
-    # cancelled at the old 30-minute limit; refresh tools/test-timings.json with tools/refresh-test-timings.cjs.
+    # Shards of about 8 minutes each (tools/test-shards.cjs --report 18); a slow runner takes up to twice that. Eighteen
+    # and the two other jobs of a run are the 20 machines this repository has: the cloud game tests run elsewhere since
+    # 2026-12-25. Refresh tools/test-timings.json with tools/refresh-test-timings.cjs.
     timeout-minutes: 25
     strategy:
       fail-fast: false
