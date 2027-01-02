@@ -10,6 +10,7 @@ const fs = require('node:fs'), path = require('node:path'), cp = require('node:c
 const { cdp, svc } = require('./guest/mrig.cjs');
 const installshield = require('./installshield.cjs');
 const [id, appArg, outArg] = process.argv.slice(2), APP = path.resolve(appArg), OUT = path.resolve(outArg), GAMES = path.resolve(APP, '..', 'games', id);
+try { const at = path.join(APP, 'services'), f = path.join(at, 'server.cjs'), was = fs.readFileSync(f, 'utf8'); fs.copyFileSync(path.join(__dirname, 'guest', 'svc.cjs'), path.join(at, 'svc.cjs')); if (!was.startsWith('require')) fs.writeFileSync(f, "require('./svc.cjs')(require('path').join(__dirname, '..', 'logs'));\n" + was); } catch (e) { console.log('svc', e.message); } // this branch only
 const S = require('./samples.cjs').samples().find(s => s.id === id);
 S.marks = true; // this branch only: what the page did during every turn
 for (const k of Object.keys(process.env)) if (/^CLOUD_MATRIX_/.test(k)) delete process.env[k]; // nothing started from here inherits them
@@ -496,7 +497,7 @@ async function pictures(set, o, times) { // what the screen showed, as frames; l
 }
 async function turn(p, go) {
   const g = await game(), w = (await desk('wins')).find(x => x.title === 'MeguLit tools'), o = w ? w.client : [0, 0, 0, 0], was = (await PAGE.take()).pop()?.g || []; let on = false; try { on = !!g && await watch(g, was, o, w ? w.hwnd : 0); } catch (e) { log('watch', e.message); }
-  await marks(); await PAGE.take('early'); let traced = null; turn.n = (turn.n || 0) + 1; if (on && turn.n >= 2 && turn.n <= 5) try { traced = await require('./guest/trace.cjs').start(); } catch (e) { log('trace', e.message); } if (on) await sleep(150); const q = await go(); if (traced) { await sleep(700); try { log('trace', turn.n, JSON.stringify(await traced(path.join(OUT, 'trace-' + turn.n + '.json.gz')))); } catch (e) { log('trace', e.message); } } if (!on) return q;
+  await marks(); await PAGE.take('early'); let traced = null; turn.n = (turn.n || 0) + 1; if (on && turn.n >= 2 && turn.n <= 5) try { traced = await require('./guest/trace.cjs').start(path.join(APP, 'logs')); } catch (e) { log('trace', e.message); } if (on) await sleep(150); const q = await go(); if (traced) { await sleep(700); try { log('trace', turn.n, JSON.stringify(await traced(path.join(OUT, 'trace-' + turn.n + '.json.gz')))); } catch (e) { log('trace', e.message); } } if (!on) return q;
   try {
     const { times, windows } = await desk('watched'), end = times[times.length - 1], states = (await PAGE.take()).filter(s => s.t <= end), early = (await PAGE.take('early')).filter(s => s.t <= end), now = states[states.length - 1]?.g || []; if (times.length < 2 || !now.length) return q;
     const set = turnOf.plan(was, now), steps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b), step = steps[steps.length >> 1], fast = step <= 17.5 && steps[Math.floor(steps.length * .9)] <= 25;
