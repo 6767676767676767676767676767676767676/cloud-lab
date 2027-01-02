@@ -1,42 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* CLOUD_TURNS=script: how does a KiriKiri work write its options? The parts of its .ks / .tjs files around the word for them, into the sealed
-   result only; the game is not started. Plain archives (XP3), no keys. */
+/* This branch only: the shape of a RealLive archive as MeguLit's reader sees it: counts, versions, lengths, whether a key was found. No text, no key */
 'use strict';
-const fs = require('node:fs'), path = require('node:path'), zlib = require('node:zlib');
-const MAGIC = Buffer.from([0x58, 0x50, 0x33, 0x0d, 0x0a, 0x20, 0x0a, 0x1a, 0x8b, 0x67, 0x01]), WORD = /選択肢/;
-const num = (b, at) => Number(b.readBigUInt64LE(at));
-function* members(file) {
-  const all = fs.readFileSync(file), base = all.indexOf(MAGIC); if (base < 0) return;
-  let at = base + num(all, base + 11), index = Buffer.alloc(0);
-  for (;;) {
-    const flag = all[at]; let data;
-    if ((flag & 7) === 1) { const packed = num(all, at + 1); data = zlib.inflateSync(all.subarray(at + 17, at + 17 + packed)); at += 17 + packed; } else { const size = num(all, at + 1); data = all.subarray(at + 9, at + 9 + size); at += 9 + size; }
-    index = Buffer.concat([index, data]); if (!(flag & 0x80)) break; at = base + num(all, at);
-  }
-  for (let p = 0; p + 12 <= index.length;) {
-    const tag = index.toString('latin1', p, p + 4), end = p + 12 + num(index, p + 4); if (tag === 'File') {
-      let name = '', parts = [];
-      for (let q = p + 12; q + 12 <= end;) { const t = index.toString('latin1', q, q + 4), e = q + 12 + num(index, q + 4); q += 12;
-        if (t === 'info') name = index.toString('utf16le', q + 22, q + 22 + index.readUInt16LE(q + 20) * 2);
-        if (t === 'segm') for (; q + 28 <= e; q += 28) parts.push([index.readUInt32LE(q), num(index, q + 4), num(index, q + 20)]); q = e; }
-      yield { name, read: () => Buffer.concat(parts.map(([f, o, n]) => { const d = all.subarray(base + o, base + o + n); return f & 7 ? zlib.inflateSync(d) : d; })) };
-    } p = end;
-  }
-}
-function words(b) {
-  if (b[0] === 0xfe && b[1] === 0xfe) { const mode = b[2]; let d = b.subarray(5);
-    if (mode === 2) return zlib.inflateSync(d.subarray(16)).toString('utf16le');
-    const out = Buffer.from(d); for (let i = 0; i + 1 < out.length; i += 2) { let c = out.readUInt16LE(i); c = mode === 1 ? ((c & 0xaaaa) >> 1) | ((c & 0x5555) << 1) : c >= 0x20 ? c ^ (((c & 0xfe) << 8) ^ 1) : c; out.writeUInt16LE(c & 0xffff, i); } return out.toString('utf16le'); }
-  if (b[0] === 0xff && b[1] === 0xfe) return b.toString('utf16le', 2);
-  return new TextDecoder('shift_jis').decode(b);
-}
+const fs = require('node:fs'), path = require('node:path');
 module.exports = function script(dir, out, log) {
-  const text = []; const note = (name, b) => {
-    const rows = words(b).split(/\r\n|\r|\n/), hits = rows.flatMap((r, i) => WORD.test(r) ? [i] : []); if (!hits.length) return;
-    const keep = new Set(rows.length < 700 && /\.tjs$|macro/i.test(name) ? rows.keys() : hits.slice(0, 40).flatMap(i => Array.from({ length: 41 }, (_, k) => i - 15 + k)));
-    text.push('##### ' + name + ' ' + rows.length, ...rows.flatMap((r, i) => keep.has(i) ? [i + 1 + ': ' + r.slice(0, 400)] : []));
-  };
-  for (const n of fs.readdirSync(dir, { recursive: true })) { const f = path.join(dir, String(n)); if (!fs.statSync(f).isFile()) continue;
-    try { if (/\.(ks|tjs)$/i.test(f)) note(String(n), fs.readFileSync(f)); else if (/\.(xp3|exe)$/i.test(f)) { let k = 0; for (const m of members(f)) { k++; if (/\.(ks|tjs)$/i.test(m.name)) try { note(m.name, m.read()); } catch (e) { log('script', m.name, e.message); } } log('script', n, k); } } catch (e) { log('script', n, e.message); } }
-  fs.writeFileSync(path.join(out, 'script.txt'), text.join('\n')); log('script rows', text.length);
+  const APP = path.resolve(process.argv[3]), at = n => require(path.join(APP, 'services/original-engines', n)), R = at('reallive.cjs'), K = {};
+  const say = (k, v) => { K[k] = v; log('shape', k, JSON.stringify(v)); }, safe = (k, f) => { try { say(k, f()); } catch (e) { say(k + '!', String(e.stack).split('\n').slice(0, 3).join(' | ').slice(0, 400)); } };
+  const file = R.engine.sources(dir)[0]; if (!file) return say('no file', fs.readdirSync(dir).length);
+  const b = fs.readFileSync(file), list = R.index(b), heads = {}, codes = [], up = k => heads[k] = (heads[k] || 0) + 1; say('file', [b.length, list.length, R.keyFor(dir)]);
+  for (const e of list) { const raw = b.subarray(e.offset, e.offset + e.length), h = R.header(raw); up(h ? String(h.version) : 'none:' + [0, 4, 8, 12, 32, 36, 40].map(i => raw.length > i + 4 ? raw.readInt32LE(i) : '-').join(','));
+    if (h) try { codes.push(R.decompress(raw.subarray(h.at, h.at + h.clen), h.dlen, null)); } catch (x) { up('bad ' + x.message); } }
+  say('heads', Object.fromEntries(Object.entries(heads).slice(0, 12))); say('unpacked', [codes.length, codes.reduce((n, d) => n + d.length, 0), codes.filter(d => d.length > 512).length]);
+  safe('ownKey', () => !!R.ownKey(codes.filter(d => d.length > 256)));
+  /* how sure every byte of a second key is, in each part: a title may have several keys */
+  safe('parts', () => { const all = new Float64Array(256).fill(.5); let n = 128; for (const d of codes) for (let i = 640; i < d.length; i++) { all[d[i]]++; n++; } const cost = all.map(v => Math.log(v / n));
+    return [[0, 128], [128, 256], [256, 384], [384, 512], [512, 528], [528, 640]].map(([from, to]) => { const sure = []; let plain = 0; for (let p = 0; p < 16; p++) { const c = new Float64Array(256); for (const d of codes) for (let i = from + p; i < to && i < d.length; i += 16) c[d[i]]++; const l = Array.from({ length: 256 }, (_, k) => { let s = 0; for (let v = 0; v < 256; v++) if (c[v]) s += c[v] * cost[v ^ k]; return [s, k]; }).sort((x, y) => y[0] - x[0]); sure.push(Math.round(l[0][0] - l[1][0])); if (!l[0][1]) plain++; } return { from, sure, plain }; }); });
+  let scenes = []; safe('scenes', () => { scenes = R.engine.scenes(dir); const t = scenes.map(s => s.read()), p = t.map(c => { try { return R.parse(c).lines.length; } catch { return -1; } }); return { n: scenes.length, empty: t.filter(c => !c.length).length, lines: p.reduce((a, v) => a + Math.max(0, v), 0), failed: p.filter(v => v < 0).length, top: [...p].sort((a, b) => b - a).slice(0, 6) }; });
+  safe('model', () => { const m = R.semanticScenes(dir, APP); return { n: m.length, keys: Object.keys(m[0] || {}), sizes: m.slice(0, 5).map(s => JSON.stringify(s).length) }; });
+  /* each scenario alone through the strict reader: which ones it gives up on, and what it says */
+  const rust = at('rust-reader.cjs'), frame = at('write-frame.cjs'), ini = file.replace(/[^\\/]+$/, 'Gameexe.ini'), why = {};
+  for (const s of scenes.slice(0, 80)) { let k; try { const m = rust.extract(APP, (w, o) => { const i = path.join(w, 'one.bin'), f = fs.openSync(i, 'w'); try { frame(f, fs.existsSync(ini) ? fs.readFileSync(ini) : Buffer.alloc(0)); frame(f, Buffer.from(s.name)); frame(f, s.read()); } finally { fs.closeSync(f); } return ['parse', 'reallive', i, o]; }); k = m.length ? 'ok' : 'nothing'; } catch (e) { k = String(e.message).replace(/[^\x20-\x7e]/g, '?').slice(0, 160); } why[k] = (why[k] || 0) + 1; }
+  say('one by one', why); fs.writeFileSync(path.join(out, 'shape.json'), JSON.stringify(K, null, 1));
 };
